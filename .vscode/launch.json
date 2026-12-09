@@ -1,0 +1,102 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug: watch (kontinuierlich)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "paperless_nextcloud_connector.cli",
+            "args": ["watch", "--config", "config.yaml"],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "envFile": "${workspaceFolder}/.env",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "subProcess": true
+        },
+        {
+            "name": "Debug: sync (einmalig)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "paperless_nextcloud_connector.cli",
+            "args": ["sync", "--config", "config.yaml"],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "envFile": "${workspaceFolder}/.env",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Debug: test (Verbindung)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "paperless_nextcloud_connector.cli",
+            "args": ["test", "--config", "config.yaml"],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "envFile": "${workspaceFolder}/.env",
+            "env": {
+                "PYTHONUNBUFFERED": "1"
+            },
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Debug: init-config",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "paperless_nextcloud_connector.cli",
+            "args": ["init-config", "--output", "config.debug.yaml"],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Debug: Python-Modul",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "paperless_nextcloud_connector.cli",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "envFile": "${workspaceFolder}/.env",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Debug: Aktuelles Python-Skript",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "python": "${workspaceFolder}/.venv/bin/python",
+            "envFile": "${workspaceFolder}/.env",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Debug: Attach (an laufendem Prozess)",
+            "type": "debugpy",
+            "request": "attach",
+            "connect": {
+                "host": "localhost",
+                "port": 5678
+            },
+            "justMyCode": false
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Debug: Sync-Workflow (komplett)",
+            "configurations": ["Debug: test (Verbindung)", "Debug: sync (einmalig)"],
+            "stopAll": true
+        }
+    ]
+}

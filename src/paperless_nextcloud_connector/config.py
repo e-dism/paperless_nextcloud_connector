@@ -1,0 +1,350 @@
+"""
+Konfigurationsmodul für den paperless-nextcloud-connector.
+
+Lädt und validiert die YAML-Konfiguration für Paperless-ngx und Nextcloud.
+Unterstützt Umgebungsvariablen für sensible Daten wie API-Tokens und Passwörter.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class ConfigError(Exception):
+    """Fehler bei der Konfiguration.
+
+    Wird ausgelöst, wenn die Konfiguration ungültig oder unvollständig ist.
+    """
+
+    pass
+
+
+@dataclass
+class PaperlessConfig:
+    """Konfiguration für die Paperless-ngx Verbindung.
+
+    Attributes:
+        base_url: Basis-URL der Paperless-ngx Instanz (z.B. ``https://paperless.example.com``).
+        token: API-Token für die Authentifizierung bei Paperless-ngx.
+        timeout: HTTP-Timeout in Sekunden (Standard: 30).
+    """
+
+    base_url: str
+    token: str
+    timeout: int = 30
+
+
+@dataclass
+class NextcloudConfig:
+    """Konfiguration für die Nextcloud Verbindung.
+
+    Attributes:
+        base_url: Basis-URL der Nextcloud Instanz (z.B. ``https://cloud.example.com``).
+        username: Benutzername für die WebDAV-Anmeldung.
+        password: App-Passwort (zu erstellen unter Nextcloud → Einstellungen → Sicherheit).
+        watch_folder: Zu überwachender Ordner in Nextcloud (relativ zum WebDAV-Root).
+        timeout: HTTP-Timeout in Sekunden (Standard: 30).
+        verify_ssl: SSL-Zertifikat prüfen (Standard: True). Bei selbstsignierten
+            Zertifikaten im lokalen Netzwerk auf ``False`` setzen.
+    """
+
+    base_url: str
+    username: str
+    password: str
+    watch_folder: str
+    timeout: int = 30
+    verify_ssl: bool = True
+
+
+@dataclass
+class SyncConfig:
+    """Konfiguration für die Synchronisation.
+
+    Attributes:
+        poll_interval: Intervall in Sekunden zwischen Ordner-Prüfungen (Standard: 10).
+        move_to_trash_after_upload: Datei nach erfolgreichem Upload in den Papierkorb (Trashbin) der Nextcloud verschieben (Standard: True).
+        allowed_extensions: Liste der erlaubten Dateierweiterungen (z.B. ``['.pdf', '.png']``).
+        create_tags: Automatisch Tags in Paperless erstellen (Standard: True).
+    """
+
+    poll_interval: int = 10
+    move_to_trash_after_upload: bool = True
+    allowed_extensions: list[str] = field(default_factory=lambda: ['.pdf', '.png', '.jpg', '.jpeg', '.tiff'])
+    create_tags: bool = True
+
+
+@dataclass
+class LoggingConfig:
+    """Konfiguration für das Logging.
+
+    Attributes:
+        level: Log-Level (``DEBUG``, ``INFO``, ``WARNING``, ``ERROR``).
+        file: Pfad zur Log-Datei (leer = nur Konsolenausgabe).
+    """
+
+    level: str = "INFO"
+    file: str = ""
+
+
+@dataclass
+class AppConfig:
+    """Gesamtkonfiguration der Anwendung.
+
+    Attributes:
+        paperless: Paperless-Verbindungskonfiguration.
+        nextcloud: Nextcloud-Verbindungskonfiguration.
+        sync: Synchronisations-Einstellungen.
+        logging: Logging-Einstellungen.
+    """
+
+    paperless: PaperlessConfig
+    nextcloud: NextcloudConfig
+    sync: SyncConfig = field(default_factory=SyncConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
+
+
+def _expand_env_vars(value: str) -> str:
+    """Ersetzt Umgebungsvariablen in einem String.
+
+    Unterstützt nur die Syntax ``${VAR_NAME}`` (mit geschweiften Klammern).
+    Nacktes ``$VAR`` wird nicht interpretiert, damit Werte, die zufällig
+    mit ``$`` beginnen (z.B. Tokens), nicht fälschlich als Variable erkannt werden.
+
+    Args:
+        value: Der String, in dem Umgebungsvariablen ersetzt werden sollen.
+
+    Returns:
+        Der String mit ersetzten Umgebungsvariablen.
+
+    Raises:
+        ConfigError: Wenn eine referenzierte Umgebungsvariable nicht gesetzt ist.
+    """
+    if not isinstance(value, str):
+        return value
+
+    # Nur ${VAR} mit Klammern — nicht nacktes $VAR
+    import re
+    result = value
+    for match in re.finditer(r'\$\{(\w+)\}', value):
+        var_name = match.group(1)
+        env_value = os.environ.get(var_name)
+        if env_value is None:
+            raise ConfigError(
+                f"Umgebungsvariable '{var_name}' ist nicht gesetzt, "
+                f"aber in der Konfiguration referenziert."
+            )
+        result = result.replace(match.group(0), env_value)
+
+    return result
+
+
+def _validate_paperless_config(data: dict[str, Any]) -> PaperlessConfig:
+    """Validiert und erstellt die Paperless-Konfiguration.
+
+    Args:
+        data: Rohe Konfigurationsdaten aus der YAML-Datei.
+
+    Returns:
+        Validierte PaperlessConfig.
+
+    Raises:
+        ConfigError: Bei fehlenden oder ungültigen Werten.
+    """
+    required = ['base_url', 'token']
+    for key in required:
+        if key not in data:
+            raise ConfigError(f"Paperless-Konfiguration fehlt Pflichtfeld: '{key}'")
+
+    return PaperlessConfig(
+        base_url=_expand_env_vars(data['base_url'].rstrip('/')),
+        token=_expand_env_vars(data['token']),
+        timeout=int(data.get('timeout', 30)),
+    )
+
+
+def _validate_nextcloud_config(data: dict[str, Any]) -> NextcloudConfig:
+    """Validiert und erstellt die Nextcloud-Konfiguration.
+
+    Args:
+        data: Rohe Konfigurationsdaten aus der YAML-Datei.
+
+    Returns:
+        Validierte NextcloudConfig.
+
+    Raises:
+        ConfigError: Bei fehlenden oder ungültigen Werten.
+    """
+    required = ['base_url', 'username', 'password', 'watch_folder']
+    for key in required:
+        if key not in data:
+            raise ConfigError(f"Nextcloud-Konfiguration fehlt Pflichtfeld: '{key}'")
+
+    # Stelle sicher, dass watch_folder mit / beginnt
+    watch_folder = data['watch_folder']
+    if not watch_folder.startswith('/'):
+        watch_folder = '/' + watch_folder
+
+    return NextcloudConfig(
+        base_url=_expand_env_vars(data['base_url'].rstrip('/')),
+        username=_expand_env_vars(data['username']),
+        password=_expand_env_vars(data['password']),
+        watch_folder=watch_folder,
+        timeout=int(data.get('timeout', 30)),
+        verify_ssl=bool(data.get('verify_ssl', True)),
+    )
+
+
+def _validate_sync_config(data: dict[str, Any]) -> SyncConfig:
+    """Validiert und erstellt die Sync-Konfiguration.
+
+    Args:
+        data: Rohe Konfigurationsdaten aus der YAML-Datei.
+
+    Returns:
+        Validierte SyncConfig.
+    """
+    return SyncConfig(
+        poll_interval=int(data.get('poll_interval', 10)),
+        move_to_trash_after_upload=bool(data.get('move_to_trash_after_upload', True)),
+        allowed_extensions=list(data.get('allowed_extensions', ['.pdf', '.png', '.jpg', '.jpeg', '.tiff'])),
+        create_tags=bool(data.get('create_tags', True)),
+    )
+
+
+def _validate_logging_config(data: dict[str, Any]) -> LoggingConfig:
+    """Validiert und erstellt die Logging-Konfiguration.
+
+    Args:
+        data: Rohe Konfigurationsdaten aus der YAML-Datei.
+
+    Returns:
+        Validierte LoggingConfig.
+    """
+    valid_levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+    level = str(data.get('level', 'INFO')).upper()
+    if level not in valid_levels:
+        raise ConfigError(f"Ungültiges Log-Level: '{level}'. Erlaubt: {', '.join(valid_levels)}")
+
+    return LoggingConfig(
+        level=level,
+        file=str(data.get('file', '')),
+    )
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    """Lädt die Konfiguration aus einer YAML-Datei.
+
+    Sucht standardmäßig nach ``config.yaml`` im aktuellen Verzeichnis.
+    Umgebungsvariablen in der Konfiguration werden automatisch aufgelöst.
+
+    Args:
+        path: Pfad zur Konfigurationsdatei. Wenn ``None``, wird nach
+            ``config.yaml`` im aktuellen Verzeichnis gesucht.
+
+    Returns:
+        Vollständig validierte AppConfig.
+
+    Raises:
+        ConfigError: Bei fehlender Datei, ungültigem YAML oder fehlenden Pflichtfeldern.
+
+    Example:
+        >>> config = load_config("config.yaml")
+        >>> print(config.paperless.base_url)
+        https://paperless.example.com
+    """
+    if path is None:
+        path = Path("config.yaml")
+    else:
+        path = Path(path)
+
+    if not path.exists():
+        raise ConfigError(
+            f"Konfigurationsdatei nicht gefunden: {path}\n"
+            f"Bitte erstelle eine config.yaml oder gib einen Pfad mit --config an."
+        )
+
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw_config = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"Fehler beim Parsen der YAML-Datei: {e}") from e
+
+    if not isinstance(raw_config, dict):
+        raise ConfigError("Konfigurationsdatei muss ein YAML-Dictionary enthalten.")
+
+    # Validiere Pflichtsektionen
+    for section in ['paperless', 'nextcloud']:
+        if section not in raw_config:
+            raise ConfigError(f"Konfiguration fehlt Abschnitt: '{section}'")
+
+    return AppConfig(
+        paperless=_validate_paperless_config(raw_config['paperless']),
+        nextcloud=_validate_nextcloud_config(raw_config['nextcloud']),
+        sync=_validate_sync_config(raw_config.get('sync', {})),
+        logging=_validate_logging_config(raw_config.get('logging', {})),
+    )
+
+
+def create_example_config(path: str | Path = "config.example.yaml") -> None:
+    """Erstellt eine Beispiel-Konfigurationsdatei.
+
+    Args:
+        path: Pfad, an dem die Beispieldatei erstellt werden soll.
+    """
+    example = """\
+# paperless-nextcloud-connector Konfiguration
+# ==========================================
+
+# Paperless-ngx Verbindung
+paperless:
+  # Basis-URL deiner Paperless-ngx Instanz
+  base_url: "https://paperless.example.com"
+  # API-Token (Paperless-ngx → Profil → API-Authentifizierungstoken)
+  token: "${PAPERLESS_TOKEN}"
+  # HTTP-Timeout in Sekunden
+  timeout: 30
+
+# Nextcloud Verbindung
+nextcloud:
+  # Basis-URL deiner Nextcloud Instanz
+  base_url: "https://cloud.example.com"
+  # Dein Nextcloud-Benutzername
+  username: "dein-benutzername"
+  # App-Passwort (Nextcloud → Einstellungen → Sicherheit → App-Passwörter)
+  password: "${NEXTCLOUD_PASSWORD}"
+  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root)
+  watch_folder: "/Paperless-Uploads"
+  # HTTP-Timeout in Sekunden
+  timeout: 30
+  # SSL-Zertifikat prüfen (bei selbstsignierten Zertifikaten im lokalen Netzwerk: false)
+  verify_ssl: true
+
+# Synchronisations-Einstellungen
+sync:
+  # Intervall in Sekunden zwischen Ordner-Prüfungen
+  poll_interval: 10
+  # Datei nach erfolgreichem Upload in den Papierkorb (Trashbin) der Nextcloud verschieben
+  move_to_trash_after_upload: true
+  # Erlaubte Dateierweiterungen (alles andere wird ignoriert)
+  allowed_extensions:
+    - ".pdf"
+    - ".png"
+    - ".jpg"
+    - ".jpeg"
+    - ".tiff"
+  # Tags in Paperless automatisch anlegen
+  create_tags: true
+
+# Logging
+logging:
+  # Log-Level: DEBUG, INFO, WARNING, ERROR
+  level: "INFO"
+  # Log-Datei (leer = nur Konsole)
+  file: ""
+"""
+    Path(path).write_text(example, encoding='utf-8')

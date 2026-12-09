@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtuelle Umgebungen
+.venv/
+venv/
+env/
+ENV/
+
+# uv
+.uv-cache/
+
+# IDEs
+.idea/
+*.swp
+*.swo
+*~
+# VS Code: Workspace-Dateien mit lokalen Pfaden ignorieren, aber launch.json/settings.json committen
+.vscode/*.code-workspace
+.vscode/*.code-workspace.backup
+
+# Betriebssystem
+.DS_Store
+Thumbs.db
+
+# Konfiguration mit Secrets (nicht committen!)
+config.yaml
+*.local.yaml
+
+# Logs
+*.log
+logs/
+
+# Sphinx Dokumentation Build
+docs/build/
+docs/source/_build/
+
+# Test & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Type Checking
+.mypy_cache/
+.ruff_cache/
+
+# Distribution / Packaging
+*.egg
+.installed.cfg
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+.env.local

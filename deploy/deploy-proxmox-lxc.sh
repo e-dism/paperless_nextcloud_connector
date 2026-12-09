@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+#
+# deploy-proxmox-lxc.sh — Erstellt einen LXC-Container in Proxmox VE,
+# richtet den paperless-nextcloud-connector ein und installiert einen
+# systemd-Service.
+#
+# Voraussetzungen:
+#   - Ausführung auf dem Proxmox-Host (als root)
+#   - Debian-Template vorhanden: pveam list local
+#   - Git-Repo unter einer URL erreichbar (lokal oder remote)
+#
+# Usage:
+#   ./deploy-proxmox-lxc.sh --ctid 150 --repo-url https://github.com/user/repo.git
+#   ./deploy-proxmox-lxc.sh --ctid 150 --repo-path /mnt/pve/shared/repo
+#   ./deploy-proxmox-lxc.sh --help
+#
+# Optionen:
+#   --ctid ID          Container-ID (Pflicht, z.B. 150)
+#   --repo-url URL     Git-Repo-URL (clone via HTTPS/SSH)
+#   --repo-path PATH   Lokaler Pfad zum Repo (copy, z.B. NFS-Mount)
+#   --hostname NAME    Hostname des Containers (Standard: paperless-connector)
+#   --ip ADDR/CIDR     Statische IP (z.B. 192.168.0.150/24, Default: DHCP)
+#   --gateway IP       Gateway (bei statischer IP, Default: 192.168.0.1)
+#   --storage NAME     Proxmox Storage für RootFS (Default: local-lvm)
+#   --cores N          Anzahl CPU-Kerne (Default: 1)
+#   --memory MB        RAM in MB (Default: 512)
+#   --disk GB          RootFS-Größe in GB (Default: 8)
+#   --config FILE      Pfad zur config.yaml (kopiert in den Container)
+#   --env FILE         Pfad zur .env (kopiert in den Container)
+#   --unprivileged 0|1  Unprivileged Container (Default: 1)
+#   --start            Container nach Einrichtung starten
+#   --help             Diese Hilfe anzeigen
+#
+# Beispiel:
+#   ./deploy-proxmox-lxc.sh \
+#     --ctid 150 \
+#     --repo-url https://github.com/e-dism/paperless_nextcloud_connector.git \
+#     --hostname paperless-connector \
+#     --ip 192.168.0.150/24 \
+#     --gateway 192.168.0.1 \
+#     --config ./config.yaml \
+#     --env ./.env \
+#     --start
+
+set -euo pipefail
+
+# =============================================================================
+# Konfiguration (Defaults)
+# =============================================================================
+CTID=""
+REPO_URL=""
+REPO_PATH=""
+HOSTNAME="paperless-connector"
+IP_CONFIG="dhcp"
+GATEWAY="192.168.0.1"
+STORAGE="local-lvm"
+TEMPLATE="debian-12-standard"
+CORES=1
+MEMORY=512
+DISK_SIZE=8
+CONFIG_FILE=""
+ENV_FILE=""
+UNPRIVILEGED=1
+START_CONTAINER=false
+OS_TEMPLATE=""
+DRY_RUN=false
+
+# =============================================================================
+# Hilfsfunktionen
+# =============================================================================
+log()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
+warn() { echo -e "\033[1;33m[WARN]\033[0m $*" >&2; }
+err()  { echo -e "\033[0;31m[ERROR]\033[0m $*" >&2; exit 1; }
+
+# Führt einen Befehl aus oder zeigt ihn im Dry-Run-Modus
+run() {
+    if [[ "$DRY_RUN" == true ]]; then
+        echo -e "\033[0;36m[DRY-RUN]\033[0m $*"
+    else
+        "$@"
+    fi
+}
+
+# pct-Wrapper für Dry-Run
+pct_run() {
+    if [[ "$DRY_RUN" == true ]]; then
+        echo -e "\033[0;36m[DRY-RUN]\033[0m pct $*"
+    else
+        pct "$@"
+    fi
+}
+
+# pct exec Wrapper für Dry-Run
+pct_exec() {
+    local ctid="$1"; shift
+    if [[ "$DRY_RUN" == true ]]; then
+        echo -e "\033[0;36m[DRY-RUN]\033[0m pct exec $ctid -- $*"
+    else
+        pct exec "$ctid" -- "$@"
+    fi
+}
+
+usage() {
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+}
+
+require_root() {
+    if [[ "$DRY_RUN" == true ]]; then
+        warn "Dry-Run-Modus: Root-Prüfung übersprungen."
+    else
+        [[ $EUID -eq 0 ]] || err "Dieses Script muss als root ausgeführt werden (Proxmox-Host)."
+    fi
+}
+
+require_pve() {
+    if [[ "$DRY_RUN" == true ]]; then
+        warn "Dry-Run-Modus: pct-Prüfung übersprungen."
+    else
+        command -v pct &>/dev/null || err "pct nicht gefunden — läuft dieses Script auf einem Proxmox VE Host?"
+    fi
+}
+
+check_ctid_free() {
+    if [[ "$DRY_RUN" == true ]]; then
+        warn "Dry-Run-Modus: CTID-Verfügbarkeitsprüfung übersprungen."
+        return
+    fi
+    if pct status "$CTID" &>/dev/null; then
+        err "Container-ID $CTID ist bereits vergeben."
+    fi
+}
+
+find_template() {
+    if [[ "$DRY_RUN" == true ]]; then
+        OS_TEMPLATE="local:vztmpl/debian-12-standard"
+        warn "Dry-Run-Modus: Template-Suche übersprungen (angenommen: debian-12-standard)."
+        return
+    fi
+    # Suche nach einem verfügbaren Debian-Template
+    local templates
+    templates=$(pveam available 2>/dev/null | grep -i "debian-1[23]" | awk '{print $2}' | sort -V | tail -1 || true)
+    if [[ -z "$templates" ]]; then
+        # Fallback: suche im lokalen Storage
+        templates=$(ls /var/lib/vz/template/cache/ 2>/dev/null | grep -i "debian-1[23]" | sort -V | tail -1 || true)
+    fi
+    if [[ -z "$templates" ]]; then
+        err "Kein Debian-Template gefunden. Bitte mit 'pveam update && pveam download local debian-12-standard' herunterladen."
+    fi
+    OS_TEMPLATE="local:vztmpl/${templates}"
+    log "Verwende Template: $templates"
+}
+
+# =============================================================================
+# Argument-Parsing
+# =============================================================================
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --ctid)         CTID="$2"; shift 2 ;;
+        --repo-url)     REPO_URL="$2"; shift 2 ;;
+        --repo-path)    REPO_PATH="$2"; shift 2 ;;
+        --hostname)     HOSTNAME="$2"; shift 2 ;;
+        --ip)           IP_CONFIG="$2"; shift 2 ;;
+        --gateway)      GATEWAY="$2"; shift 2 ;;
+        --storage)      STORAGE="$2"; shift 2 ;;
+        --cores)        CORES="$2"; shift 2 ;;
+        --memory)       MEMORY="$2"; shift 2 ;;
+        --disk)         DISK_SIZE="$2"; shift 2 ;;
+        --config)       CONFIG_FILE="$2"; shift 2 ;;
+        --env)          ENV_FILE="$2"; shift 2 ;;
+        --unprivileged) UNPRIVILEGED="$2"; shift 2 ;;
+        --start)        START_CONTAINER=true; shift ;;
+        --dry-run)      DRY_RUN=true; shift ;;
+        --help|-h)      usage ;;
+        *) err "Unbekannte Option: $1 (siehe --help)" ;;
+    esac
+done
+
+# =============================================================================
+# Validierung
+# =============================================================================
+require_root
+require_pve
+
+[[ -n "$CTID" ]] || err "--ctid ist Pflicht (z.B. --ctid 150)"
+[[ -n "$REPO_URL" || -n "$REPO_PATH" ]] || err "Entweder --repo-url oder --repo-path angeben."
+[[ -z "$REPO_URL" || -z "$REPO_PATH" ]] || err "Nicht beide angeben: --repo-url ODER --repo-path."
+
+check_ctid_free
+find_template
+
+log "=== Konfiguration ==="
+log "Container-ID:  $CTID"
+log "Hostname:      $HOSTNAME"
+log "Template:      $OS_TEMPLATE"
+log "Storage:       $STORAGE"
+log "IP:            $IP_CONFIG"
+log "Gateway:       $GATEWAY"
+log "CPU/Memory:    $CORES Cores / ${MEMORY}MB"
+log "Disk:          ${DISK_SIZE}GB"
+log "Unprivileged:  $UNPRIVILEGED"
+[[ -n "$REPO_URL"  ]] && log "Repo-URL:      $REPO_URL"
+[[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
+log "======================"
+
+# =============================================================================
+# 1. Container erstellen
+# =============================================================================
+log "Erstelle LXC-Container $CTID ($HOSTNAME)..."
+
+pct create "$CTID" "$OS_TEMPLATE" \
+    --hostname "$HOSTNAME" \
+    --storage "$STORAGE" \
+    --rootfs "${STORAGE}:${DISK_SIZE}" \
+    --cores "$CORES" \
+    --memory "$MEMORY" \
+    --swap 0 \
+    --net0 "name=eth0,bridge=vmbr0,ip=$IP_CONFIG,gw=$GATEWAY,type=veth" \
+    --unprivileged "$UNPRIVILEGED" \
+    --features "nesting=1" \
+    --onboot 1 \
+    --start 1
+
+log "Container $CTID erstellt und gestartet."
+
+# Warte bis der Container bereit ist
+log "Warte auf Container-Start..."
+for i in $(seq 1 30); do
+    if pct exec "$CTID" -- systemctl is-system-running &>/dev/null; then
+        break
+    fi
+    sleep 2
+done
+
+# =============================================================================
+# 2. Basis-Pakete installieren
+# =============================================================================
+log "Installiere Basis-Pakete (Python, uv, git, systemd)..."
+
+pct exec "$CTID" -- bash -c '
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq python3 python3-venv curl git systemd systemd-sysv
+
+    # uv installieren (falls nicht vorhanden)
+    if ! command -v uv &>/dev/null; then
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        export PATH="$HOME/.local/bin:$PATH"
+    fi
+
+    # Python 3.12+ sicherstellen (Debian 12 hat 3.11, wir brauchen 3.12)
+    # uv lädt automatisch die benötigte Python-Version herunter
+    echo "uv installiert: $(uv --version 2>/dev/null || echo 'PATH fehlt')"
+'
+
+# =============================================================================
+# 3. Repo übertragen
+# =============================================================================
+log "Übertrage Repository..."
+
+CONTAINER_APP_DIR="/opt/paperless-nextcloud-connector"
+
+if [[ -n "$REPO_URL" ]]; then
+    log "Clone von $REPO_URL..."
+    pct exec "$CTID" -- bash -c "
+        set -euo pipefail
+        mkdir -p '$CONTAINER_APP_DIR'
+        git clone --depth 1 '$REPO_URL' '$CONTAINER_APP_DIR' 2>/dev/null || {
+            # Falls der Ordner schon existiert (re-run), pull stattdessen
+            cd '$CONTAINER_APP_DIR'
+            git pull
+        }
+    "
+elif [[ -n "$REPO_PATH" ]]; then
+    log "Kopiere von lokalem Pfad $REPO_PATH..."
+    # Erstelle Verzeichnis im Container
+    pct exec "$CTID" -- mkdir -p "$CONTAINER_APP_DIR"
+    # Kopiere Dateien via pct push (oder tar über stdin)
+    tar czf - -C "$REPO_PATH" \
+        --exclude='.venv' \
+        --exclude='__pycache__' \
+        --exclude='*.pyc' \
+        --exclude='.git' \
+        --exclude='docs/build' \
+        . | pct exec "$CTID" -- tar xzf - -C "$CONTAINER_APP_DIR"
+fi
+
+log "Repository übertragen nach $CONTAINER_APP_DIR"
+
+# =============================================================================
+# 4. Konfiguration übertragen (.env und config.yaml)
+# =============================================================================
+if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
+    log "Kopiere .env..."
+    pct push "$CTID" "$ENV_FILE" "$CONTAINER_APP_DIR/.env"
+    pct exec "$CTID" -- chmod 600 "$CONTAINER_APP_DIR/.env"
+else
+    warn "Keine .env angegeben (--env). Bitte manuell erstellen!"
+    pct exec "$CTID" -- cp "$CONTAINER_APP_DIR/.env.example" "$CONTAINER_APP_DIR/.env" 2>/dev/null || true
+fi
+
+if [[ -n "$CONFIG_FILE" && -f "$CONFIG_FILE" ]]; then
+    log "Kopiere config.yaml..."
+    pct push "$CTID" "$CONFIG_FILE" "$CONTAINER_APP_DIR/config.yaml"
+else
+    warn "Keine config.yaml angegeben (--config). Bitte manuell anpassen!"
+fi
+
+# =============================================================================
+# 5. Python-Umgebung einrichten (uv sync)
+# =============================================================================
+log "Richte Python-Umgebung ein (uv sync)..."
+
+pct exec "$CTID" -- bash -c "
+    set -euo pipefail
+    export PATH=\"\$HOME/.local/bin:\$PATH\"
+    cd '$CONTAINER_APP_DIR'
+    uv sync --no-dev
+    echo 'uv sync abgeschlossen.'
+"
+
+# =============================================================================
+# 6. Systemd-Service erstellen
+# =============================================================================
+log "Erstelle systemd-Service..."
+
+pct exec "$CTID" -- bash -c "
+    set -euo pipefail
+
+    # Service-Datei erstellen
+    cat > /etc/systemd/system/paperless-connector.service << 'SERVICEEOF'
+[Unit]
+Description=Paperless-Nextcloud Connector
+Documentation=https://github.com/e-dism/paperless_nextcloud_connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$CONTAINER_APP_DIR
+EnvironmentFile=$CONTAINER_APP_DIR/.env
+ExecStart=$CONTAINER_APP_DIR/.venv/bin/paperless-nextcloud-connector watch --config $CONTAINER_APP_DIR/config.yaml
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Sicherheit
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$CONTAINER_APP_DIR
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+SERVICEEOF
+
+    # Service aktivieren und starten
+    systemctl daemon-reload
+    systemctl enable paperless-connector.service
+    systemctl restart paperless-connector.service
+
+    echo 'Service-Status:'
+    systemctl status paperless-connector.service --no-pager || true
+"
+
+# =============================================================================
+# 7. Abschluss
+# =============================================================================
+log ""
+log "=========================================="
+log "  Installation abgeschlossen!"
+log "=========================================="
+log "Container-ID:  $CTID"
+log "Hostname:      $HOSTNAME"
+log "App-Verzeichnis: $CONTAINER_APP_DIR"
+log ""
+log "Nützliche Befehle:"
+log "  Status:    pct exec $CTID -- systemctl status paperless-connector"
+log "  Logs:      pct exec $CTID -- journalctl -u paperless-connector -f"
+log "  Shell:     pct enter $CTID"
+log "  Stop:      pct stop $CTID"
+log "  Destroy:   pct destroy $CTID"
+log ""
+
+if [[ "$START_CONTAINER" == false ]]; then
+    warn "Container wurde gestartet (für die Einrichtung), aber der Service läuft bereits."
+    warn "Falls du den Container stoppen möchtest: pct stop $CTID"
+fi
+
+log "Fertig."

@@ -1,0 +1,49 @@
+# paperless-nextcloud-connector Konfiguration
+# ==========================================
+
+# Paperless-ngx Verbindung
+paperless:
+  # Basis-URL deiner Paperless-ngx Instanz
+  base_url: "https://paperless.example.com"
+  # API-Token (Paperless-ngx → Profil → API-Authentifizierungstoken)
+  token: "${PAPERLESS_TOKEN}"
+  # HTTP-Timeout in Sekunden
+  timeout: 30
+
+# Nextcloud Verbindung
+nextcloud:
+  # Basis-URL deiner Nextcloud Instanz
+  base_url: "https://cloud.example.com"
+  # Dein Nextcloud-Benutzername
+  username: "dein-benutzername"
+  # App-Passwort (Nextcloud → Einstellungen → Sicherheit → App-Passwörter)
+  password: "${NEXTCLOUD_PASSWORD}"
+  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root)
+  watch_folder: "/Paperless-Uploads"
+  # HTTP-Timeout in Sekunden
+  timeout: 30
+  # SSL-Zertifikat prüfen (bei selbstsignierten Zertifikaten im lokalen Netzwerk: false)
+  verify_ssl: true
+
+# Synchronisations-Einstellungen
+sync:
+  # Intervall in Sekunden zwischen Ordner-Prüfungen
+  poll_interval: 10
+  # Datei nach erfolgreichem Upload in den Papierkorb (Trashbin) der Nextcloud verschieben
+  move_to_trash_after_upload: true
+  # Erlaubte Dateierweiterungen (alles andere wird ignoriert)
+  allowed_extensions:
+    - ".pdf"
+    - ".png"
+    - ".jpg"
+    - ".jpeg"
+    - ".tiff"
+  # Tags in Paperless automatisch anlegen
+  create_tags: true
+
+# Logging
+logging:
+  # Log-Level: DEBUG, INFO, WARNING, ERROR
+  level: "INFO"
+  # Log-Datei (leer = nur Konsole)
+  file: ""
