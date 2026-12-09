@@ -39,7 +39,27 @@ paperless-nextcloud-connector watch
 | `watch` | Kontinuierliche Überwachung des Nextcloud-Ordners |
 | `sync` | Einmalige Synchronisation durchführen |
 | `test` | Verbindungen zu Paperless und Nextcloud testen |
+| `serve` | WebApp mit Login starten (Benutzer, Connectoren, Logs) |
 | `init-config` | Beispiel-Konfigurationsdatei erstellen |
+
+## WebApp (Konfiguration & Administration)
+
+```bash
+# WebApp starten (bindet standardmäßig nur an 127.0.0.1:8080)
+paperless-nextcloud-connector serve
+
+# Beim ersten Start wird ein Admin-Benutzer "admin" angelegt.
+# Passwort kommt aus PNC_ADMIN_PASSWORD oder wird generiert und einmalig ausgegeben:
+export PNC_ADMIN_PASSWORD="mein-admin-passwort"
+```
+
+Die WebApp bietet:
+- Login mit Admin- und Benutzerkonten (Admins legen Benutzer an, Benutzer nur Connectoren für sich selbst)
+- Anlegen der Nextcloud- und Paperless-Zugangsdaten pro Benutzer (Connectoren)
+- Festlegen des Nextcloud-Watch-Ordners und der Paperless-Tags durch den jeweiligen Benutzer
+- Einsicht in das Anwendungs-Logging mit Filter
+
+Details siehe [WebApp-Dokumentation](docs/source/webapp.rst).
 
 ## Konfiguration
 

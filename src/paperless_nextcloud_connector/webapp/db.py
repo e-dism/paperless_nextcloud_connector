@@ -1,0 +1,307 @@
+"""
+SQLite-Persistenz f\u00fcr die WebApp.
+
+Speichert Benutzerkonten (Admin/Benutzer), Login-Sessions und die
+Connector-Konfigurationen der Benutzer (Nextcloud- und Paperless-Zugangsdaten,
+Watch-Ordner und Paperless-Tags).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS connectors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    paperless_base_url TEXT NOT NULL,
+    paperless_token TEXT NOT NULL,
+    nextcloud_base_url TEXT NOT NULL,
+    nextcloud_username TEXT NOT NULL,
+    nextcloud_password TEXT NOT NULL,
+    watch_folder TEXT NOT NULL DEFAULT '/',
+    paperless_tags TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+VALID_ROLES = ('admin', 'user')
+
+
+class Database:
+    """Thread-sichere SQLite-Datenbank f\u00fcr die WebApp.
+
+    Attributes:
+        path: Pfad zur SQLite-Datei.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        """Initialisiert die Datenbank und legt das Schema an.
+
+        Args:
+            path: Pfad zur SQLite-Datei (z.B. ``connector.db``).
+        """
+        self.path = str(path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        with self._lock, self._conn:
+            self._conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        """Schlie\u00dft die Datenbankverbindung."""
+        with self._lock:
+            self._conn.close()
+
+    # ------------------------------------------------------------------
+    # Benutzer
+    # ------------------------------------------------------------------
+
+    def create_user(self, username: str, password_hash: str, role: str = 'user') -> int:
+        """Legt einen Benutzer an.
+
+        Args:
+            username: Eindeutiger Benutzername.
+            password_hash: Gehashktes Passwort (siehe auth.hash_password).
+            role: ``'admin'`` oder ``'user'``.
+
+        Returns:
+            Die ID des neuen Benutzers.
+
+        Raises:
+            ValueError: Bei ung\u00fcltiger Rolle oder doppeltem Benutzernamen.
+        """
+        if role not in VALID_ROLES:
+            raise ValueError(f"Ung\u00fcltige Rolle: {role!r}")
+        with self._lock, self._conn:
+            try:
+                cur = self._conn.execute(
+                    "INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)",
+                    (username, password_hash, role),
+                )
+            except sqlite3.IntegrityError as e:
+                raise ValueError(f"Benutzername bereits vergeben: {username!r}") from e
+            return int(cur.lastrowid)
+
+    def get_user(self, user_id: int) -> sqlite3.Row | None:
+        """L\u00e4dt einen Benutzer anhand seiner ID."""
+        with self._lock:
+            cur = self._conn.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+            return cur.fetchone()
+
+    def get_user_by_name(self, username: str) -> sqlite3.Row | None:
+        """L\u00e4dt einen Benutzer anhand seines Namens."""
+        with self._lock:
+            cur = self._conn.execute("SELECT * FROM users WHERE username = ?", (username,))
+            return cur.fetchone()
+
+    def list_users(self) -> list[sqlite3.Row]:
+        """Listet alle Benutzer (ohne Passwort-Hash)."""
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT id, username, role, created_at FROM users ORDER BY username"
+            )
+            return cur.fetchall()
+
+    def update_user(self, user_id: int, *, role: str | None = None, password_hash: str | None = None) -> None:
+        """Aktualisiert Rolle und/oder Passwort eines Benutzers.
+
+        Raises:
+            ValueError: Bei ung\u00fcltiger Rolle.
+        """
+        if role is not None and role not in VALID_ROLES:
+            raise ValueError(f"Ung\u00fcltige Rolle: {role!r}")
+        with self._lock, self._conn:
+            if role is not None and password_hash is not None:
+                self._conn.execute(
+                    "UPDATE users SET role = ?, password_hash = ? WHERE id = ?",
+                    (role, password_hash, user_id),
+                )
+            elif role is not None:
+                self._conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+            elif password_hash is not None:
+                self._conn.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (password_hash, user_id),
+                )
+
+    def delete_user(self, user_id: int) -> None:
+        """L\u00f6scht einen Benutzer (Sessions und Connectoren werden kaskadiert gel\u00f6scht)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    def count_admins(self) -> int:
+        """Z\u00e4hlt die verbleibenden Admin-Konten."""
+        with self._lock:
+            cur = self._conn.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")
+            return int(cur.fetchone()['n'])
+
+    def has_users(self) -> bool:
+        """Pr\u00fcft, ob bereits Benutzer existieren (f\u00fcr den Bootstrap-Admin)."""
+        with self._lock:
+            cur = self._conn.execute("SELECT COUNT(*) AS n FROM users")
+            return int(cur.fetchone()['n']) > 0
+
+    # ------------------------------------------------------------------
+    # Sessions
+    # ------------------------------------------------------------------
+
+    def create_session(self, token: str, user_id: int, expires_at: str) -> None:
+        """Speichert eine Login-Session."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+                (token, user_id, expires_at),
+            )
+
+    def get_session_user(self, token: str) -> sqlite3.Row | None:
+        """L\u00e4dt den Benutzer einer g\u00fcltigen Session (l\u00e4uft abgelaufene auf)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM sessions WHERE expires_at <= datetime('now')")
+            cur = self._conn.execute(
+                "SELECT u.id, u.username, u.role FROM sessions s "
+                "JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+                (token,),
+            )
+            return cur.fetchone()
+
+    def delete_session(self, token: str) -> None:
+        """L\u00f6scht eine Session (Logout)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+
+    # ------------------------------------------------------------------
+    # Connectoren
+    # ------------------------------------------------------------------
+
+    def create_connector(
+        self,
+        user_id: int,
+        name: str,
+        paperless_base_url: str,
+        paperless_token: str,
+        nextcloud_base_url: str,
+        nextcloud_username: str,
+        nextcloud_password: str,
+        watch_folder: str,
+        paperless_tags: list[str],
+    ) -> int:
+        """Legt einen Connector f\u00fcr einen Benutzer an.
+
+        Returns:
+            Die ID des neuen Connectors.
+        """
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO connectors (user_id, name, paperless_base_url, paperless_token, "
+                "nextcloud_base_url, nextcloud_username, nextcloud_password, watch_folder, paperless_tags) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    user_id,
+                    name,
+                    paperless_base_url,
+                    paperless_token,
+                    nextcloud_base_url,
+                    nextcloud_username,
+                    nextcloud_password,
+                    watch_folder,
+                    json.dumps(paperless_tags, ensure_ascii=False),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_connector(self, connector_id: int) -> sqlite3.Row | None:
+        """L\u00e4dt einen Connector anhand seiner ID."""
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM connectors WHERE id = ?", (connector_id,)
+            )
+            return cur.fetchone()
+
+    def list_connectors(self, user_id: int | None = None) -> list[sqlite3.Row]:
+        """Listet Connectoren \u2014 alle (Admin) oder nur die eines Benutzers.
+
+        Args:
+            user_id: Wenn gesetzt, nur Connectoren dieses Benutzers.
+        """
+        with self._lock:
+            if user_id is None:
+                cur = self._conn.execute(
+                    "SELECT c.*, u.username AS owner FROM connectors c "
+                    "JOIN users u ON u.id = c.user_id ORDER BY u.username, c.name"
+                )
+            else:
+                cur = self._conn.execute(
+                    "SELECT c.*, u.username AS owner FROM connectors c "
+                    "JOIN users u ON u.id = c.user_id WHERE c.user_id = ? ORDER BY c.name",
+                    (user_id,),
+                )
+            return cur.fetchall()
+
+    def update_connector(
+        self,
+        connector_id: int,
+        *,
+        name: str,
+        paperless_base_url: str,
+        paperless_token: str,
+        nextcloud_base_url: str,
+        nextcloud_username: str,
+        nextcloud_password: str,
+        watch_folder: str,
+        paperless_tags: list[str],
+    ) -> None:
+        """Aktualisiert einen Connector vollst\u00e4ndig."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE connectors SET name = ?, paperless_base_url = ?, paperless_token = ?, "
+                "nextcloud_base_url = ?, nextcloud_username = ?, nextcloud_password = ?, "
+                "watch_folder = ?, paperless_tags = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (
+                    name,
+                    paperless_base_url,
+                    paperless_token,
+                    nextcloud_base_url,
+                    nextcloud_username,
+                    nextcloud_password,
+                    watch_folder,
+                    json.dumps(paperless_tags, ensure_ascii=False),
+                    connector_id,
+                ),
+            )
+
+    def delete_connector(self, connector_id: int) -> None:
+        """L\u00f6scht einen Connector."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM connectors WHERE id = ?", (connector_id,))
+
+
+def connector_tags(row: sqlite3.Row) -> list[str]:
+    """Deserialisiert die Paperless-Tags eines Connector-Datensatzes."""
+    try:
+        tags = json.loads(row['paperless_tags'])
+        return [str(t) for t in tags] if isinstance(tags, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
