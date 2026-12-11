@@ -50,9 +50,12 @@ paperless-nextcloud-connector watch
 # Start the web app (binds to 127.0.0.1:8080 by default)
 paperless-nextcloud-connector serve
 
-# On first start an admin user "admin" is created.
-# The password comes from PNC_ADMIN_PASSWORD or is generated and printed once:
+# On first start an admin user is created (name from PNC_ADMIN_USERNAME,
+# default: "admin"). The password comes from PNC_ADMIN_PASSWORD or is
+# generated and printed once:
+export PNC_ADMIN_USERNAME="admin"
 export PNC_ADMIN_PASSWORD="my-admin-password"
+
 ```
 
 The web app offers:

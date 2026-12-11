@@ -29,6 +29,9 @@
 #   --env FILE         Pfad zur .env (kopiert in den Container)
 #   --unprivileged 0|1  Unprivileged Container (Default: 1)
 #   --start            Container nach Einrichtung starten
+#   --webapp yes|no    WebApp zusätzlich installieren (Default: interaktiv nachfragen)
+#   --admin-user NAME  Admin-Benutzername der WebApp (Default: interaktiv nachfragen)
+#   --admin-password P Admin-Passwort der WebApp (Default: interaktiv, verdeckt nachfragen)
 #   --help             Diese Hilfe anzeigen
 #
 # Beispiel:
@@ -64,6 +67,9 @@ UNPRIVILEGED=1
 START_CONTAINER=false
 OS_TEMPLATE=""
 DRY_RUN=false
+WEBAPP="ask"
+ADMIN_USER=""
+ADMIN_PASSWORD=""
 
 # =============================================================================
 # Hilfsfunktionen
@@ -100,8 +106,52 @@ pct_exec() {
     fi
 }
 
+# Ja/Nein-Abfrage; default=yes -> [J/n], sonst [j/N]
+ask_yes_no() {
+    local prompt="$1" default="$2" answer
+    while true; do
+        if [[ "$default" == "yes" ]]; then
+            read -r -p "$prompt [J/n]: " answer || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+            answer="${answer:-j}"
+        else
+            read -r -p "$prompt [j/N]: " answer || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+            answer="${answer:-n}"
+        fi
+        case "${answer,,}" in
+            j|ja|y|yes) return 0 ;;
+            n|nein)     return 1 ;;
+            *) echo "Bitte mit j oder n antworten." ;;
+        esac
+    done
+}
+
+# Admin-Zugang für die WebApp abfragen (falls nicht per Option vorgegeben)
+ask_admin_credentials() {
+    if [[ -z "$ADMIN_USER" ]]; then
+        if [[ -t 0 ]]; then
+            read -r -p "Admin-Benutzername für die WebApp [admin]: " ADMIN_USER || true
+            ADMIN_USER="${ADMIN_USER:-admin}"
+        else
+            ADMIN_USER="admin"
+            warn "Kein --admin-user angegeben und stdin nicht interaktiv — verwende 'admin'."
+        fi
+    fi
+    if [[ -z "$ADMIN_PASSWORD" ]]; then
+        if [[ -t 0 ]]; then
+            while true; do
+                read -r -s -p "Admin-Passwort für die WebApp: " ADMIN_PASSWORD || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+                echo
+                [[ -n "$ADMIN_PASSWORD" ]] && break
+                echo "Das Passwort darf nicht leer sein."
+            done
+        else
+            err "WebApp soll installiert werden, aber --admin-password fehlt und stdin ist nicht interaktiv."
+        fi
+    fi
+}
+
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR==1{next} /^# Beispiel:/{exit} {sub(/^# ?/,""); print}' "$0"
     exit 0
 }
 
@@ -170,6 +220,9 @@ while [[ $# -gt 0 ]]; do
         --env)          ENV_FILE="$2"; shift 2 ;;
         --unprivileged) UNPRIVILEGED="$2"; shift 2 ;;
         --start)        START_CONTAINER=true; shift ;;
+        --webapp)       WEBAPP="$2"; shift 2 ;;
+        --admin-user)   ADMIN_USER="$2"; shift 2 ;;
+        --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
         --dry-run)      DRY_RUN=true; shift ;;
         --help|-h)      usage ;;
         *) err "Unbekannte Option: $1 (siehe --help)" ;;
@@ -189,6 +242,28 @@ require_pve
 check_ctid_free
 find_template
 
+# =============================================================================
+# WebApp-Abfrage (interaktiv, falls nicht per Option vorgegeben)
+# =============================================================================
+case "$WEBAPP" in
+    yes|no) ;;
+    ask)
+        if [[ "$DRY_RUN" == true ]]; then
+            warn "Dry-Run-Modus: WebApp-Abfrage übersprungen (--webapp yes|no zum Simulieren)."
+            WEBAPP="no"
+        elif [[ -t 0 ]] && ask_yes_no "Soll die WebApp zusätzlich installiert werden?" "no"; then
+            WEBAPP="yes"
+        else
+            WEBAPP="no"
+        fi
+        ;;
+    *) err "Ungültiger Wert für --webapp: $WEBAPP (erlaubt: yes|no|ask)" ;;
+esac
+
+if [[ "$WEBAPP" == "yes" ]]; then
+    ask_admin_credentials
+fi
+
 log "=== Konfiguration ==="
 log "Container-ID:  $CTID"
 log "Hostname:      $HOSTNAME"
@@ -199,6 +274,8 @@ log "Gateway:       $GATEWAY"
 log "CPU/Memory:    $CORES Cores / ${MEMORY}MB"
 log "Disk:          ${DISK_SIZE}GB"
 log "Unprivileged:  $UNPRIVILEGED"
+log "WebApp:        $WEBAPP"
+[[ "$WEBAPP" == "yes" ]] && log "WebApp-Admin:  $ADMIN_USER"
 [[ -n "$REPO_URL"  ]] && log "Repo-URL:      $REPO_URL"
 [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
 log "======================"
@@ -308,6 +385,28 @@ else
 fi
 
 # =============================================================================
+# 4b. Admin-Zugang für die WebApp in die .env eintragen
+# =============================================================================
+if [[ "$WEBAPP" == "yes" ]]; then
+    log "Trage WebApp-Admin-Zugang in die .env ein (Benutzer: $ADMIN_USER)..."
+    ENV_SNIPPET="$(mktemp)"
+    {
+        printf 'PNC_ADMIN_USERNAME="%s"\n' "$(printf '%s' "$ADMIN_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+        printf 'PNC_ADMIN_PASSWORD="%s"\n' "$(printf '%s' "$ADMIN_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    } > "$ENV_SNIPPET"
+    pct_run push "$CTID" "$ENV_SNIPPET" /tmp/pnc-webapp.env
+    rm -f "$ENV_SNIPPET"
+    pct_exec "$CTID" -- bash -c "
+        set -euo pipefail
+        sed -i '/^PNC_ADMIN_USERNAME=/d; /^PNC_ADMIN_PASSWORD=/d' '$CONTAINER_APP_DIR/.env' 2>/dev/null || true
+        cat /tmp/pnc-webapp.env >> '$CONTAINER_APP_DIR/.env'
+        rm -f /tmp/pnc-webapp.env
+        chmod 600 '$CONTAINER_APP_DIR/.env'
+    "
+    log "PNC_ADMIN_USERNAME/PNC_ADMIN_PASSWORD in .env eingetragen."
+fi
+
+# =============================================================================
 # 5. Python-Umgebung einrichten (uv sync)
 # =============================================================================
 log "Richte Python-Umgebung ein (uv sync)..."
@@ -368,8 +467,55 @@ SERVICEEOF
 "
 
 # =============================================================================
-# 7. Abschluss
+# 6b. WebApp als systemd-Service (enabled -> startet automatisch mit dem Container)
 # =============================================================================
+if [[ "$WEBAPP" == "yes" ]]; then
+    log "Erstelle systemd-Service für die WebApp..."
+
+    pct exec "$CTID" -- bash -c "
+        set -euo pipefail
+
+        cat > /etc/systemd/system/paperless-connector-webapp.service << 'SERVICEEOF'
+[Unit]
+Description=Paperless-Nextcloud Connector WebApp
+Documentation=https://github.com/e-dism/paperless_nextcloud_connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$CONTAINER_APP_DIR
+EnvironmentFile=$CONTAINER_APP_DIR/.env
+ExecStart=$CONTAINER_APP_DIR/.venv/bin/paperless-nextcloud-connector serve --host 0.0.0.0 --port 8080 --db $CONTAINER_APP_DIR/connector.db
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Sicherheit
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$CONTAINER_APP_DIR
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+SERVICEEOF
+
+        systemctl daemon-reload
+        systemctl enable paperless-connector-webapp.service
+        systemctl restart paperless-connector-webapp.service
+
+        echo 'WebApp-Service-Status:'
+        systemctl status paperless-connector-webapp.service --no-pager || true
+    "
+fi
+
+# =============================================================================
+# 7. Abschluss
+# ============================================================================
 log ""
 log "=========================================="
 log "  Installation abgeschlossen!"
@@ -378,9 +524,19 @@ log "Container-ID:  $CTID"
 log "Hostname:      $HOSTNAME"
 log "App-Verzeichnis: $CONTAINER_APP_DIR"
 log ""
+if [[ "$WEBAPP" == "yes" ]]; then
+    log "WebApp:        http://<Container-IP>:8080 (Admin: $ADMIN_USER)"
+    log ""
+fi
+log "Sync-Service und WebApp sind aktiviert und starten automatisch mit dem Container (onboot=1)."
+log ""
 log "Nützliche Befehle:"
 log "  Status:    pct exec $CTID -- systemctl status paperless-connector"
 log "  Logs:      pct exec $CTID -- journalctl -u paperless-connector -f"
+if [[ "$WEBAPP" == "yes" ]]; then
+    log "  WebApp:    pct exec $CTID -- systemctl status paperless-connector-webapp"
+    log "  WebApp-Logs: pct exec $CTID -- journalctl -u paperless-connector-webapp -f"
+fi
 log "  Shell:     pct enter $CTID"
 log "  Stop:      pct stop $CTID"
 log "  Destroy:   pct destroy $CTID"
