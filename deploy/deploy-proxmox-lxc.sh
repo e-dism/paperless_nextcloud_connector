@@ -34,6 +34,7 @@
 #   --webapp yes|no    WebApp zusätzlich installieren (Default: ja; --webapp no zum Deaktivieren)
 #   --admin-user NAME  Admin-Benutzername der WebApp (Default: interaktiv nachfragen)
 #   --admin-password P Admin-Passwort der WebApp (Default: interaktiv, verdeckt nachfragen)
+#   --root-password PW  Root-Passwort des Containers (Default: leer = Autologin an der Konsole)
 #   --help             Diese Hilfe anzeigen
 #
 # Beispiel:
@@ -73,6 +74,7 @@ DRY_RUN=false
 WEBAPP="ask"
 ADMIN_USER=""
 ADMIN_PASSWORD=""
+ROOT_PASSWORD=""
 
 # =============================================================================
 # Hilfsfunktionen
@@ -472,6 +474,7 @@ while [[ $# -gt 0 ]]; do
         --webapp)       WEBAPP="$2"; shift 2 ;;
         --admin-user)   ADMIN_USER="$2"; shift 2 ;;
         --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
+        --root-password)  ROOT_PASSWORD="$2"; shift 2 ;;
         --dry-run)      DRY_RUN=true; shift ;;
         --help|-h)      usage ;;
         *) err "Unbekannte Option: $1 (siehe --help)" ;;
@@ -534,6 +537,12 @@ esac
 
 if [[ "$WEBAPP" == "yes" ]]; then
     ask_admin_credentials
+fi
+
+# Root-Passwort für den Container abfragen (nur interaktiv; leer = Autologin ohne Passwort)
+if [[ -z "$ROOT_PASSWORD" && "$DRY_RUN" == false && -t 0 ]]; then
+    read -rs -p "Root-Passwort für den Container (leer = Autologin ohne Passwort): " ROOT_PASSWORD || true
+    echo
 fi
 
 log "=== Konfiguration ==="
@@ -605,33 +614,26 @@ pct exec "$CTID" -- bash -c '
 '
 
 # =============================================================================
-# 2b. Autologin für die Proxmox-Konsole einrichten (root ohne Passwort)
+# 2b. Root-Passwort setzen ODER Autologin für die Proxmox-Konsole einrichten
 # =============================================================================
-log "Richte Autologin (root) für die Proxmox-Konsole ein..."
+if [[ -n "$ROOT_PASSWORD" ]]; then
+    log "Setze Root-Passwort im Container (kein Autologin)..."
+    printf 'root:%s\n' "$ROOT_PASSWORD" | pct_exec "$CTID" chpasswd
+else
+    log "Kein Root-Passwort angegeben — richte Autologin (root) für die Proxmox-Konsole ein..."
 
-pct exec "$CTID" -- bash -c "
-    set -euo pipefail
-    # Drop-in fuer alle Konsolen-getty-Einheiten (je nachdem, welche die
-    # Proxmox-Konsole des Containers bedient)
-    for unit in console-getty.service getty@tty1.service container-getty@tty1.service; do
-        d=\"/etc/systemd/system/\$unit.d\"
-        mkdir -p \"\$d\"
-        cat > \"\$d/autologin.conf\" << 'AUTOLOGINEOF'
+    pct exec "$CTID" -- bash -c "
+        set -euo pipefail
+        mkdir -p /etc/systemd/system/console-getty.service.d
+        cat > /etc/systemd/system/console-getty.service.d/autologin.conf << 'AUTOLOGINEOF'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I \$TERM
 AUTOLOGINEOF
-    done
-    systemctl daemon-reload
-    for unit in console-getty.service getty@tty1.service container-getty@tty1.service; do
-        systemctl restart \"\$unit\" 2>/dev/null || true
-    done
-    if systemctl cat console-getty.service 2>/dev/null | grep -q -- '--autologin'; then
-        echo 'Autologin aktiv (console-getty.service).'
-    else
-        echo 'WARN: Autologin-Drop-in nicht wirksam — bitte systemctl cat console-getty.service im Container pruefen.'
-    fi
-"
+        systemctl daemon-reload
+        systemctl restart console-getty.service 2>/dev/null || true
+    "
+fi
 
 # =============================================================================
 # 3. Repo übertragen

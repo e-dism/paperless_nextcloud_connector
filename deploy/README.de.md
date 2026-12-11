@@ -61,15 +61,18 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--webapp yes\|no\|ask` | WebApp zusätzlich installieren | `yes` (`--webapp no` deaktiviert) |
 | `--admin-user NAME` | Admin-Benutzername der WebApp | interaktiv nachfragen |
 | `--admin-password P` | Admin-Passwort der WebApp | interaktiv, verdeckt nachfragen |
+| `--root-password PW` | root-Passwort des Containers | interaktiv, verdeckt nachfragen; leer = Autologin an der Konsole |
 | `--help` | Hilfe anzeigen | — |
 
 ## Was das Script macht
 
 1. **Container erstellen** — Debian 12 LXC mit `pct create`
 2. **Basis-Pakete installieren** — Python 3, curl, git, systemd, uv
-2b. **Autologin an der Konsole** — root-Autologin an der Proxmox-Konsole (systemd-Drop-in
-    für `console-getty.service`, `agetty --autologin root`). Achtung: Die Container-Konsole
-    ist dann ohne Passwort erreichbar.
+2b. **Root-Passwort oder Autologin** — wird bei der Installation ein Root-Passwort
+    eingegeben (`--root-password` bzw. interaktive Abfrage), wird es per `chpasswd` gesetzt
+    und **kein** Autologin eingerichtet. Leer/kein Passwort: Autologin an der Proxmox-Konsole
+    (systemd-Drop-in für `console-getty.service`, `agetty --autologin root`). Achtung: Beim
+    Autologin ist die Container-Konsole ohne Passwort erreichbar.
 3. **Repo übertragen** — `git clone` (URL) oder `tar` (lokaler Pfad)
 4. **Konfiguration kopieren** — `.env` und `config.yaml` in den Container
 5. **Python-Umgebung** — `uv sync --no-dev` (lädt Python 3.12 automatisch)
