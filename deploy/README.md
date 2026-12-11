@@ -45,7 +45,7 @@ sudo ./deploy-proxmox-lxc.sh \
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--ctid ID` | Container ID | next free ID on the node, considering VMs and containers (from 100) |
-| `--repo-url URL` | Git repo URL (clone) | — |
+| `--repo-url URL` | Git repo URL (clone) | `https://github.com/e-dism/paperless_nextcloud_connector.git` |
 | `--repo-path PATH` | Local path (copy via tar) | — |
 | `--hostname NAME` | Hostname of the container | `paperless-connector` |
 | `--ip ADDR/CIDR` | Static IP or `dhcp` | `dhcp` |
