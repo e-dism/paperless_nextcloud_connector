@@ -1,34 +1,24 @@
 .. paperless-nextcloud-connector documentation master file
 
-========================================
-paperless-nextcloud-connector Dokumentation
-========================================
+===========================================
+paperless-nextcloud-connector Documentation
+===========================================
 
-Ein Python-Tool zur automatischen Synchronisation von Dokumenten
-von `Nextcloud <https://nextcloud.com/>`_ zu `Paperless-ngx <https://docs.paperless-ngx.com/>`_.
+.. note::
+   Documentation is maintained in **English and German**.
+   Die Dokumentation wird **auf Englisch und auf Deutsch** gepflegt.
 
-**Funktionsweise:**
-
-1. Überwachung eines konfigurierbaren Nextcloud-Ordners (via WebDAV)
-2. Erkennung neuer Dateien im Ordner
-3. Herunterladen der neuen Dateien aus Nextcloud
-4. Hochladen der Dateien zu Paperless-ngx (inkl. OCR-Verarbeitung)
-5. Löschen der Dateien aus Nextcloud nach erfolgreichem Upload
+   * English: :doc:`en/index`
+   * Deutsch: :doc:`de/index`
 
 .. toctree::
    :maxdepth: 2
-   :caption: Inhalt:
+   :caption: English:
 
-   installation
-   usage
-   webapp
-   configuration
-   api
-   development
+   en/index
 
-Indizes und Tabellen
-====================
+.. toctree::
+   :maxdepth: 2
+   :caption: Deutsch:
 
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
+   de/index

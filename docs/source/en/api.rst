@@ -1,13 +1,13 @@
 =============
-API-Referenz
+API Reference
 =============
 
-Diese Seite enthält die automatisch generierte API-Dokumentation aus den
-Docstrings des Quellcodes. Die Dokumentation wird mit Sphinx autodoc erstellt
-und spiegelt den aktuellen Code wider.
+This page contains the automatically generated API documentation from the
+docstrings of the source code. The documentation is built with Sphinx
+autodoc and reflects the current code.
 
-Hauptmodul
-==========
+Main module
+===========
 
 .. automodule:: paperless_nextcloud_connector
    :members:
@@ -16,7 +16,7 @@ Hauptmodul
    :member-order: bysource
    :no-index:
 
-Konfiguration
+Configuration
 =============
 
 .. automodule:: paperless_nextcloud_connector.config
@@ -52,8 +52,8 @@ Synchronisation
    :show-inheritance:
    :member-order: bysource
 
-Kommandozeilenschnittstelle
-===========================
+Command-line interface
+======================
 
 .. automodule:: paperless_nextcloud_connector.cli
    :members:

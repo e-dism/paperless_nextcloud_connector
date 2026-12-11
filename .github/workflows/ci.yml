@@ -56,3 +56,23 @@ jobs:
               assert app.db.get_session_user('tok123') is None
           print('WebApp Smoke-Test OK')
           "
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      # Runs on every merge/push to main (and on PRs to main)
+      - name: Build documentation (Sphinx)
+        run: uv run sphinx-build -b html docs/source docs/build/html
