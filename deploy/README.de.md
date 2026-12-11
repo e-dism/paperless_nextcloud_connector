@@ -58,6 +58,9 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--env FILE` | Pfad zur `.env` | — |
 | `--unprivileged 0\|1` | Unprivileged Container | `1` |
 | `--start` | Container nach Einrichtung starten | (immer gestartet) |
+| `--webapp yes\|no\|ask` | WebApp zusätzlich installieren | interaktiv nachfragen |
+| `--admin-user NAME` | Admin-Benutzername der WebApp | interaktiv nachfragen |
+| `--admin-password P` | Admin-Passwort der WebApp | interaktiv, verdeckt nachfragen |
 | `--help` | Hilfe anzeigen | — |
 
 ## Was das Script macht
@@ -67,7 +70,24 @@ sudo ./deploy-proxmox-lxc.sh \
 3. **Repo übertragen** — `git clone` (URL) oder `tar` (lokaler Pfad)
 4. **Konfiguration kopieren** — `.env` und `config.yaml` in den Container
 5. **Python-Umgebung** — `uv sync --no-dev` (lädt Python 3.12 automatisch)
-6. **systemd-Service** — `paperless-connector.service` erstellen, aktivieren, starten
+6. **systemd-Services** — `paperless-connector.service` (Sync/Watch) erstellen, aktivieren, starten;
+   bei WebApp zusätzlich `paperless-connector-webapp.service` (Port 8080, Admin-Zugang aus der `.env`).
+   Beide Services sind `enabled` und starten daher **automatisch beim Boot des Containers** (`--onboot 1`).
+
+## Interaktive Abfragen
+
+Wird `--webapp` nicht angegeben, fragt das Skript interaktiv:
+```
+Soll die WebApp zusätzlich installiert werden? [j/N]:
+```
+Bei `j` folgen zwei weitere Fragen:
+```
+Admin-Benutzername für die WebApp [admin]:
+Admin-Passwort für die WebApp:        (Eingabe wird nicht angezeigt)
+```
+Benutzername und Passwort werden als `PNC_ADMIN_USERNAME` bzw. `PNC_ADMIN_PASSWORD`
+in die `.env` des Containers eingetragen. Für nicht-interaktive Aufrufe (z. B.
+One-Liner) können `--webapp yes --admin-user NAME --admin-password P` verwendet werden.
 
 ## Nach der Installation
 

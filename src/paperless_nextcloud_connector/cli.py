@@ -174,9 +174,10 @@ def cmd_test(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     """Startet die WebApp zur Konfiguration und Administration.
 
-    Legt beim ersten Start automatisch einen Admin-Benutzer an. Das Passwort
-    wird aus der Umgebungsvariable ``PNC_ADMIN_PASSWORD`` \u00fcbernommen oder
-    generiert und einmalig auf der Konsole ausgegeben.
+    Legt beim ersten Start automatisch einen Admin-Benutzer an. Benutzername und
+    Passwort werden aus den Umgebungsvariablen ``PNC_ADMIN_USERNAME`` (Standard:
+    ``admin``) und ``PNC_ADMIN_PASSWORD`` \u00fcbernommen; das Passwort wird
+    generiert und einmalig auf der Konsole ausgegeben, falls die Variable fehlt.
 
     Args:
         args: Die geparsten Kommandozeilen-Argumente.
@@ -213,13 +214,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     # Bootstrap: ersten Admin anlegen, falls noch keine Benutzer existieren
     if not app.db.has_users():
+        admin_username = os.environ.get('PNC_ADMIN_USERNAME') or 'admin'
         admin_password = os.environ.get('PNC_ADMIN_PASSWORD') or secrets.token_urlsafe(16)
-        app.db.create_user('admin', hash_password(admin_password), role='admin')
+        app.db.create_user(admin_username, hash_password(admin_password), role='admin')
         print("=" * 60)
-        print("Erster Start: Admin-Benutzer 'admin' angelegt.")
+        print(f"Erster Start: Admin-Benutzer '{admin_username}' angelegt.")
         print(f"Passwort: {admin_password}")
-        print("Bitte nach dem ersten Login \u00e4ndern! (Umgebungsvariable PNC_ADMIN_PASSWORD")
-        print("oder generiertes Passwort oben verwenden.)")
+        print("Bitte nach dem ersten Login \u00e4ndern! (Umgebungsvariablen PNC_ADMIN_USERNAME")
+        print("und PNC_ADMIN_PASSWORD oder generiertes Passwort oben verwenden.)")
         print("=" * 60)
 
     server = create_server(app, host=args.host, port=args.port)

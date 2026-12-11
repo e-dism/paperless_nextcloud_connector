@@ -58,6 +58,9 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--env FILE` | Path to `.env` | — |
 | `--unprivileged 0\|1` | Unprivileged container | `1` |
 | `--start` | Start the container after setup | (always started) |
+| `--webapp yes\|no\|ask` | Additionally install the web app | ask interactively |
+| `--admin-user NAME` | Admin username of the web app | asked interactively |
+| `--admin-password P` | Admin password of the web app | asked interactively, hidden input |
 | `--help` | Show help | — |
 
 ## What the script does
@@ -67,7 +70,25 @@ sudo ./deploy-proxmox-lxc.sh \
 3. **Transfer the repo** — `git clone` (URL) or `tar` (local path)
 4. **Copy the configuration** — `.env` and `config.yaml` into the container
 5. **Python environment** — `uv sync --no-dev` (downloads Python 3.12 automatically)
-6. **systemd service** — create, enable and start `paperless-connector.service`
+6. **systemd services** — create, enable and start `paperless-connector.service` (sync/watch);
+   if the web app is selected, additionally `paperless-connector-webapp.service`
+   (port 8080, admin credentials from the `.env`). Both services are `enabled` and
+   therefore start **automatically when the container boots** (`--onboot 1`).
+
+## Interactive prompts
+
+If `--webapp` is not given, the script asks interactively:
+```
+Soll die WebApp zusätzlich installiert werden? [j/N]:
+```
+On `j` two more questions follow:
+```
+Admin-Benutzername für die WebApp [admin]:
+Admin-Passwort für die WebApp:        (input is not displayed)
+```
+Username and password are written as `PNC_ADMIN_USERNAME` / `PNC_ADMIN_PASSWORD`
+into the container's `.env`. For non-interactive calls (e.g. one-liners),
+`--webapp yes --admin-user NAME --admin-password P` can be used.
 
 ## After installation
 
@@ -83,6 +104,12 @@ journalctl -u paperless-connector -f
 
 # Restart the service
 systemctl restart paperless-connector
+
+# WebApp (falls installiert) erreichbar unter:
+# http://<Container-IP>:8080  (Admin aus PNC_ADMIN_USERNAME in der .env)
+# WebApp-Service-Status/-Logs:
+systemctl status paperless-connector-webapp
+journalctl -u paperless-connector-webapp -f
 ```
 
 ## Update to the latest version
@@ -110,6 +137,20 @@ Type=simple
 WorkingDirectory=/opt/paperless-nextcloud-connector
 EnvironmentFile=/opt/paperless-nextcloud-connector/.env
 ExecStart=/opt/paperless-nextcloud-connector/.venv/bin/paperless-nextcloud-connector watch --config /opt/paperless-nextcloud-connector/config.yaml
+Restart=always
+RestartSec=10
+```
+
+Wird die WebApp installiert, läuft zusätzlich `paperless-connector-webapp.service`
+(bindet `0.0.0.0:8080`, Admin-Zugang aus `PNC_ADMIN_USERNAME`/`PNC_ADMIN_PASSWORD`
+in der `.env`):
+
+```ini
+[Service]
+Type=simple
+WorkingDirectory=/opt/paperless-nextcloud-connector
+EnvironmentFile=/opt/paperless-nextcloud-connector/.env
+ExecStart=/opt/paperless-nextcloud-connector/.venv/bin/paperless-nextcloud-connector serve --host 0.0.0.0 --port 8080 --db /opt/paperless-nextcloud-connector/connector.db
 Restart=always
 RestartSec=10
 ```

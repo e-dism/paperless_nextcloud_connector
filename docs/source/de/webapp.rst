@@ -14,12 +14,14 @@ Starten
    paperless-nextcloud-connector serve
    paperless-nextcloud-connector serve --host 0.0.0.0 --port 8080 --db /pfad/zu/connector.db
 
-Beim **ersten Start** wird automatisch ein Admin-Benutzer ``admin`` angelegt.
-Das Passwort wird aus der Umgebungsvariable ``PNC_ADMIN_PASSWORD`` übernommen
-oder generiert und einmalig auf der Konsole ausgegeben:
+Beim **ersten Start** wird automatisch ein Admin-Benutzer angelegt. Name und
+Passwort werden aus den Umgebungsvariablen ``PNC_ADMIN_USERNAME`` (Standard:
+``admin``) und ``PNC_ADMIN_PASSWORD`` übernommen; das Passwort wird generiert
+und einmalig auf der Konsole ausgegeben, falls die Variable fehlt:
 
 .. code-block:: bash
 
+   export PNC_ADMIN_USERNAME="admin"
    export PNC_ADMIN_PASSWORD="mein-admin-passwort"
    paperless-nextcloud-connector serve
 
