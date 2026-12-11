@@ -58,7 +58,7 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--env FILE` | Path to `.env` | — |
 | `--unprivileged 0\|1` | Unprivileged container | `1` |
 | `--start` | Start the container after setup | (always started) |
-| `--webapp yes\|no\|ask` | Additionally install the web app | ask interactively |
+| `--webapp yes\|no\|ask` | Additionally install the web app | `yes` (use `--webapp no` to disable) |
 | `--admin-user NAME` | Admin username of the web app | asked interactively |
 | `--admin-password P` | Admin password of the web app | asked interactively, hidden input |
 | `--help` | Show help | — |
