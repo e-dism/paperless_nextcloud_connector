@@ -36,6 +36,17 @@ Features
   and Paperless tags
 - **Log view**: ring buffer of the application logs with filter by level
   and search text
+- **Live folder check**: when entering the Nextcloud watch folder, it is
+  checked directly via WebDAV whether the folder exists (green = exists,
+  red = does not exist, yellow = check not possible). On save, the folder is
+  checked again server-side; a non-existent folder is rejected
+- **Sync history** (tab "Sync history"): each user sees exclusively their
+  own synchronisation runs (enforced server-side); admins see all runs
+  including a user filter. A one-off sync can be triggered per connector via
+  "Start sync"; every run is logged with status, statistics and errors
+- **Configuration** (tab "Configuration", admins only): edit the
+  system-wide `config.yaml` directly in the browser. On save it is validated
+  as YAML and written atomically. Non-admins get 403
 
 Roles and permissions
 =====================
@@ -67,6 +78,42 @@ Roles and permissions
    * - View logs
      - yes
      - yes
+   * - View own sync history
+     - yes
+     - yes (own only)
+   * - View all sync histories
+     - yes
+     - no
+   * - Edit the system-wide config.yaml
+     - yes
+     - no
+
+IP access restriction
+=====================
+
+Via the optional ``webapp`` section in the configuration file you can
+restrict which IP addresses may access the web app (``serve`` automatically
+reads ``config.yaml`` in the current directory, or use
+``--config /path/to/config.yaml``):
+
+.. code-block:: yaml
+
+   webapp:
+     # Allowed IPs/networks (CIDR). Empty = no restriction.
+     allowed_ips:
+       - "127.0.0.1"
+       - "192.168.1.0/24"
+       - "::1"
+
+Clients that are not allowed receive ``403 - Access denied`` before any other
+processing takes place. Without ``allowed_ips`` there is no IP restriction
+(access is then controlled via the bound host ``--host``).
+
+The allowlist is also configurable directly via the web app: admins edit the
+``config.yaml`` in the **Configuration** tab — changes to
+``webapp.allowed_ips`` are reloaded immediately on save and take effect
+**without a restart**. Warning: an allowlist that does not include your own IP
+immediately locks out the current admin.
 
 Security
 ========
@@ -75,7 +122,7 @@ Security
 - Sessions expire after 12 hours; the cookie is ``HttpOnly`` and ``SameSite=Lax``
 - All form POSTs are protected against CSRF
 - The web app binds to ``127.0.0.1`` (loopback) by default. For access
-  from the network, set ``--host 0.0.0.0`` and ideally place it behind a
-  reverse proxy with TLS
+  from the network, set ``--host 0.0.0.0``, configure ``webapp.allowed_ips``
+  and ideally place it behind a reverse proxy with TLS
 - The SQLite database (``connector.db``) contains the credentials and is
   not committed to Git (see ``.gitignore``)
