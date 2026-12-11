@@ -111,6 +111,12 @@ irgendeine andere Verarbeitung stattfindet. Ohne ``allowed_ips`` gibt es
 keine IP-Einschränkung (der Zugriff ist dann über den gebundenen Host
 ``--host`` steuerbar).
 
+Die Allowlist ist auch direkt über die WebApp konfigurierbar: Admins
+bearbeiten die ``config.yaml`` im Tab **Konfiguration** — Änderungen an
+``webapp.allowed_ips`` werden beim Speichern sofort neu geladen und sind
+**ohne Neustart** wirksam. Achtung: eine Allowlist, die die eigene IP nicht
+enthält, sperrt den aktuellen Admin sofort aus.
+
 Sicherheit
 ==========
 

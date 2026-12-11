@@ -28,7 +28,14 @@ from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 
-from ..config import AppConfig, NextcloudConfig, PaperlessConfig, SyncConfig
+from ..config import (
+    AppConfig,
+    ConfigError,
+    NextcloudConfig,
+    PaperlessConfig,
+    SyncConfig,
+    load_webapp_config,
+)
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
 from ..sync import SyncManager
 from .auth import (
@@ -223,16 +230,39 @@ class WebApp:
         self.db = Database(db_path)
         self.secret = secret if secret is not None else secrets.token_bytes(32)
         self.log_buffer = RingBufferHandler()
-        self.allowed_ips = list(allowed_ips or [])
         self.config_path = config_path
-        # Einträge als Netzwerke parsen (CIDR oder einzelne IP); ungültige Einträge als Klartext merken
         self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._allowed_raw: list[str] = []
+        self.set_allowed_ips(allowed_ips or [])
+
+    def set_allowed_ips(self, allowed_ips: list[str]) -> None:
+        """Setzt die IP-Allowlist und parst die Einträge (CIDR oder einzelne IP).
+
+        Ungültige Einträge werden als Klartext-Einträge gemerkt und matchen nie.
+        """
+        self.allowed_ips = list(allowed_ips)
+        self._allowed_networks = []
+        self._allowed_raw = []
         for entry in self.allowed_ips:
             try:
                 self._allowed_networks.append(ipaddress.ip_network(entry, strict=False))
             except ValueError:
                 self._allowed_raw.append(entry)
+
+    def reload_allowed_ips(self) -> None:
+        """Lädt die IP-Allowlist aus der config.yaml neu (z.B. nach Änderung über /config).
+
+        Wirksam ohne Neustart. Bei Fehlern bleibt die bisherige Allowlist aktiv.
+        """
+        try:
+            allowed = load_webapp_config(self.config_path).allowed_ips
+        except ConfigError as e:
+            logger.warning("Neuladen der IP-Allowlist aus %s fehlgeschlagen: %s",
+                           self.config_path, e)
+            return
+        self.set_allowed_ips(allowed)
+        logger.info("IP-Allowlist neu geladen (%s): %s",
+                    self.config_path, ', '.join(self.allowed_ips) or '(leer = keine Einschränkung)')
 
     def ip_allowed(self, client_ip: str) -> bool:
         """Prüft, ob eine Client-IP gegen die Allowlist verstoßen darf.
@@ -1200,6 +1230,8 @@ class WebApp:
             self.redirect(handler, '/config?error=' + esc(f'Schreiben fehlgeschlagen: {e}'))
             return
         logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
+        # Änderungen an webapp.allowed_ips sofort übernehmen (ohne Neustart)
+        self.reload_allowed_ips()
         self.redirect(handler, '/config?notice=' + esc('Konfiguration gespeichert.'))
 
 
