@@ -188,6 +188,23 @@ ask_storage() {
     ask_value "Storage (verfügbar: ${avail_storages:-unbekannt})" STORAGE "$STORAGE"
 }
 
+# Ohne --storage nach dem Storage fragen — unabhängig davon, ob stdin ein TTY ist
+# (z. B. bash -c "$(curl ...)" via ssh). Bei EOF/nicht-interaktivem stdin wird das
+# auto-erkannte Storage verwendet.
+ask_storage_optional() {
+    if [[ "$DRY_RUN" == true || "$STORAGE_GIVEN" == true ]]; then
+        return
+    fi
+    local avail_storages v
+    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
+    if read -r -p "Storage (verfügbar: ${avail_storages:-unbekannt}) [$STORAGE]: " v; then
+        STORAGE="${v:-$STORAGE}"
+        log "Storage gewählt: $STORAGE"
+    else
+        log "Keine Eingabe möglich — verwende erkanntes Storage: $STORAGE"
+    fi
+}
+
 # Zeigt die Standard-Einstellungen an und fragt, ob sie übernommen werden sollen
 interactive_config() {
     log "=== Standard-Einstellungen ==="
@@ -204,8 +221,6 @@ interactive_config() {
     [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
     log "==============================="
     if ask_yes_no "Diese Standard-Einstellungen verwenden?" "yes"; then
-        # Ohne --storage explizit nach dem Storage fragen
-        [[ "$STORAGE_GIVEN" == false ]] && ask_storage
         return
     fi
     log "Einstellungen anpassen (Enter übernimmt jeweils den vorgeschlagenen Wert):"
@@ -342,6 +357,7 @@ if [[ -z "$STORAGE" ]]; then
     STORAGE="$(default_storage)"
     log "Kein --storage angegeben — ermitteltes Storage: $STORAGE"
 fi
+ask_storage_optional
 
 find_template
 
