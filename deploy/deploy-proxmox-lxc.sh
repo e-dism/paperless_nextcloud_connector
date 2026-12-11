@@ -186,7 +186,7 @@ ask_value() {
 # return 0 bei Enter, 1 bei EOF (nicht-interaktives stdin).
 ask_complete() {
     local prompt="$1" var="$2" candidates="$3"
-    local input="" c completions prefix terminated=false tty=false c2
+    local input="" c completions prefix terminated=false tty=false c2 _esc
     [[ -t 1 ]] && tty=true
     printf '%s' "$prompt"
     while IFS= read -rsn1 c; do
@@ -197,6 +197,15 @@ ask_complete() {
             break
         fi
         case "$c" in
+            $'\x03')
+                # Ctrl-C: sauber abbrechen
+                [[ "$tty" == true ]] && printf '\n'
+                exit 130
+                ;;
+            $'\x1b')
+                # ESC-Sequenz (z. B. Pfeiltasten) verwerfen
+                read -rsn2 -t 0.1 _esc || true
+                ;;
             $'\t')
                 completions=$(compgen -W "$candidates" -- "$input")
                 if [[ -z "$completions" ]]; then
@@ -240,7 +249,7 @@ ask_complete() {
 ask_storage() {
     local avail_storages
     avail_storages=$(list_rootfs_storages)
-    ask_complete "Storage (verfügbar: $(tr '\n' ' ' <<<"$avail_storages")) [$STORAGE]: " STORAGE "$avail_storages" \
+    ask_complete "Storage (verfügbar: $(paste -sd' ' <<<"$avail_storages")) [$STORAGE]: " STORAGE "$avail_storages" \
         || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
 }
 
@@ -253,7 +262,7 @@ ask_storage_optional() {
     fi
     local avail_storages v
     avail_storages=$(list_rootfs_storages)
-    if ask_complete "Storage (verfügbar: $(tr '\n' ' ' <<<"$avail_storages")) [$STORAGE]: " v "$avail_storages"; then
+    if ask_complete "Storage (verfügbar: $(paste -sd' ' <<<"$avail_storages")) [$STORAGE]: " v "$avail_storages"; then
         STORAGE="${v:-$STORAGE}"
         log "Storage gewählt: $STORAGE"
     else
