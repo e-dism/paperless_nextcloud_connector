@@ -88,7 +88,8 @@ Diese Standard-Einstellungen verwenden? [J/n]:
 
 - **Enter / j** — die Defaults werden übernommen (ohne `--ctid` wird die nächste freie
   Container-ID auf dem Proxmox-Node vorgeschlagen, ermittelt über `pct list`). Ohne
-  `--storage` wird nach dem Storage gefragt (mit Liste der verfügbaren Storages) —
+  `--storage` wird nach dem Storage gefragt (mit Liste der verfügbaren Storages,
+  per TAB vervollständigbar) —
   auch ohne TTY, z. B. `bash -c "$(curl ...)"` per SSH, sofern stdin Eingabe liefern
   kann; bei EOF wird das auto-erkannte Storage verwendet. Mit `--storage` wird der
   angegebene Wert ohne Nachfrage verwendet.

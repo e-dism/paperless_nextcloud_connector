@@ -89,7 +89,7 @@ Diese Standard-Einstellungen verwenden? [J/n]:
 - **Enter / j** — the defaults are used (without `--ctid`, the next free container
   ID on the Proxmox node is suggested, determined via `pct list`). If no
   `--storage` was passed, the script asks for the storage (with the list of
-  available storages) — also without a TTY, e.g. `bash -c "$(curl ...)"` over SSH,
+  available storages, TAB-completable) — also without a TTY, e.g. `bash -c "$(curl ...)"` over SSH,
   as long as stdin can provide input; on EOF the auto-detected storage is used.
   With `--storage`, the given value is used without asking.
 - **n** — each setting can be adjusted individually (Enter = suggested value).
@@ -184,11 +184,16 @@ RestartSec=10
 | `pct: command not found` | Run the script on the Proxmox host, not inside the container |
 | `No Debian template found` | The script asks whether to download it (`pveam update && pveam download local debian-12-standard`); on decline it aborts with this command as hint |
 
-Before creating the container, the script lists all OS images available on the node
-(`pveam available` + `/var/lib/vz/template/cache`) and asks which one to use:
-`Welches OS-Image verwenden? [<default>]:`. The default is the available **Debian
-image with the highest version number**; an entered image that is not available on
-the node is rejected. Without input (EOF), the default is used.
+Before creating the container, the script lists all **downloaded** OS images on the
+node (`pveam list local` + `/var/lib/vz/template/cache` — images merely listed by
+`pveam available` cannot be used by `pct create`) and asks which one to use:
+`Welches OS-Image verwenden? [<default>]:`. Input supports **TAB completion**
+(TAB extends to the common prefix, repeated TAB lists all matches), like the Ubuntu
+shell. The default is the downloaded **Debian image with the highest version number
+matching the node architecture** (`amd64`/`arm64` via `uname -m`). An entered image
+that is not available on the node is rejected. Without input (EOF), the default
+is used. If no Debian image is downloaded at all, the script offers to download one
+(`pveam update && pveam download local <image>`).
 | `Container ID already in use` | The ID may be used by a VM (shared ID pool) — choose a different ID (`--ctid 152`) |
 | `git clone failed` | Set up an SSH key or use HTTPS with credentials |
 | Service does not start | Check `journalctl -u paperless-connector -n 50` |

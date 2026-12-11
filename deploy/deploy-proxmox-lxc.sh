@@ -181,11 +181,67 @@ ask_value() {
     printf -v "$var" '%s' "${v:-$default}"
 }
 
-# Fragt explizit nach dem Storage und listet die verfügbaren Optionen
+# Eingabe mit TAB-Vervollständigung (ähnlich Ubuntu-Shell): TAB ergänzt auf den
+# gemeinsamen Präfix der Treffer, erneutes TAB listet alle Treffer.
+# return 0 bei Enter, 1 bei EOF (nicht-interaktives stdin).
+ask_complete() {
+    local prompt="$1" var="$2" candidates="$3"
+    local input="" c completions prefix terminated=false tty=false c2
+    [[ -t 1 ]] && tty=true
+    printf '%s' "$prompt"
+    while IFS= read -rsn1 c; do
+        # read -n1 liefert Enter als leeres Zeichen
+        if [[ -z "$c" ]]; then
+            terminated=true
+            [[ "$tty" == true ]] && printf '\n'
+            break
+        fi
+        case "$c" in
+            $'\t')
+                completions=$(compgen -W "$candidates" -- "$input")
+                if [[ -z "$completions" ]]; then
+                    [[ "$tty" == true ]] && printf '\a'
+                elif [[ $(wc -w <<<"$completions") -eq 1 ]]; then
+                    input="$completions"
+                else
+                    # längster gemeinsamer Präfix aller Treffer
+                    prefix=""
+                    local first=true
+                    while read -r c2; do
+                        if [[ "$first" == true ]]; then
+                            prefix="$c2"; first=false
+                        else
+                            while [[ "$c2" != "$prefix"* ]]; do prefix="${prefix%?}"; done
+                        fi
+                    done <<<"$completions"
+                    if [[ -n "$prefix" && "$prefix" != "$input" ]]; then
+                        input="$prefix"
+                    else
+                        [[ "$tty" == true ]] && printf '\n%s\n' $completions
+                    fi
+                fi
+                [[ "$tty" == true ]] && printf '\r\033[K%s%s' "$prompt" "$input"
+                ;;
+            $'\x7f'|$'\x08')
+                input="${input%?}"
+                [[ "$tty" == true ]] && printf '\r\033[K%s%s' "$prompt" "$input"
+                ;;
+            *)
+                input+="$c"
+                [[ "$tty" == true ]] && printf '%s' "$c"
+                ;;
+        esac
+    done
+    printf -v "$var" '%s' "$input"
+    [[ "$terminated" == true ]]
+}
+
+# Fragt explizit nach dem Storage (mit TAB-Vervollständigung) und listet die Optionen
 ask_storage() {
     local avail_storages
-    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
-    ask_value "Storage (verfügbar: ${avail_storages:-unbekannt})" STORAGE "$STORAGE"
+    avail_storages=$(list_rootfs_storages)
+    ask_complete "Storage (verfügbar: $(tr '\n' ' ' <<<"$avail_storages")) [$STORAGE]: " STORAGE "$avail_storages" \
+        || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
 }
 
 # Ohne --storage nach dem Storage fragen — unabhängig davon, ob stdin ein TTY ist
@@ -196,8 +252,8 @@ ask_storage_optional() {
         return
     fi
     local avail_storages v
-    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
-    if read -r -p "Storage (verfügbar: ${avail_storages:-unbekannt}) [$STORAGE]: " v; then
+    avail_storages=$(list_rootfs_storages)
+    if ask_complete "Storage (verfügbar: $(tr '\n' ' ' <<<"$avail_storages")) [$STORAGE]: " v "$avail_storages"; then
         STORAGE="${v:-$STORAGE}"
         log "Storage gewählt: $STORAGE"
     else
@@ -299,29 +355,34 @@ check_ctid_free() {
 }
 
 # Sucht nach einem verfügbaren Debian-Template und setzt OS_TEMPLATE
-detect_template() {
-    local templates
-    templates=$(pveam available 2>/dev/null | grep -i "debian-1[23]" | awk '{print $2}' | sort -V | tail -1 || true)
-    if [[ -z "$templates" ]]; then
-        # Fallback: suche im lokalen Storage
-        templates=$(ls /var/lib/vz/template/cache/ 2>/dev/null | grep -i "debian-1[23]" | sort -V | tail -1 || true)
-    fi
-    if [[ -n "$templates" ]]; then
-        OS_TEMPLATE="local:vztmpl/${templates}"
-    fi
-}
-
-# Listet alle verfügbaren OS-Images (Templates) auf dem Node
+# Listet die tatsächlich heruntergeladenen OS-Images (als Volids, z. B.
+# local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst) — nur diese kann
+# pct create verwenden ("pveam available" listet auch nicht heruntergeladene)
 list_os_images() {
     {
-        pveam available 2>/dev/null | awk '$1=="system" {print $2}'
-        ls /var/lib/vz/template/cache/ 2>/dev/null || true
+        pveam list local 2>/dev/null | awk 'NR>1 && $1 ~ /:vztmpl\// {print $1}'
+        ls /var/lib/vz/template/cache/ 2>/dev/null | sed 's|^|local:vztmpl/|' || true
     } | sort -u
 }
 
-# Default-OS-Image: Debian mit der höchsten Versionsnummer, das auf dem Node verfügbar ist
+# Architektur des Nodes im Image-Namen-Schema (x86_64 -> amd64, aarch64 -> arm64)
+node_arch() {
+    case "$(uname -m)" in
+        x86_64)  echo amd64 ;;
+        aarch64) echo arm64 ;;
+        *)       uname -m ;;
+    esac
+}
+
+# Default-OS-Image: Debian mit der höchsten Versionsnummer passend zur Node-Architektur
 default_os_image() {
-    list_os_images | grep -i '^debian-' | sort -V | tail -1
+    local images="$1" arch base arch_matches
+    arch=$(node_arch)
+    base=$(grep -i 'debian' <<<"$images" || true)
+    [[ -z "$base" ]] && base="$images"
+    arch_matches=$(grep "_${arch}\\." <<<"$base" || true)
+    [[ -n "$arch_matches" ]] && base="$arch_matches"
+    sort -V <<<"$base" | tail -1
 }
 
 find_template() {
@@ -330,48 +391,51 @@ find_template() {
         warn "Dry-Run-Modus: Template-Suche übersprungen (angenommen: debian-12-standard)."
         return
     fi
-    detect_template
-    if [[ -z "$OS_TEMPLATE" ]]; then
-        # Vor dem Abbruch nachfragen, ob das Image nachgeladen werden soll
-        local answer=""
-        if read -r -p "Kein Debian-Template gefunden. Soll '$TEMPLATE' jetzt nachgeladen werden (pveam update && pveam download local $TEMPLATE)? [J/n]: " answer; then
+    local images default_img choice answer dl_default avail_debian arch_matches
+    images=$(list_os_images)
+    if [[ -z "$(grep -i 'debian' <<<"$images" || true)" ]]; then
+        # Kein heruntergeladenes Debian-Image -> Nachladen anbieten (Default aus
+        # pveam available: höchste Debian-Version passend zur Node-Architektur)
+        avail_debian=$(pveam available 2>/dev/null | awk '$1=="system" {print $2}' | grep -i '^debian-' || true)
+        arch_matches=$(grep "_$(node_arch)\\." <<<"$avail_debian" || true)
+        [[ -n "$arch_matches" ]] && avail_debian="$arch_matches"
+        dl_default=$(sort -V <<<"$avail_debian" | tail -1)
+        [[ -n "$dl_default" ]] || dl_default="$TEMPLATE"
+        answer=""
+        if read -r -p "Kein heruntergeladenes Debian-Image gefunden. Soll '$dl_default' jetzt nachgeladen werden (pveam update && pveam download local $dl_default)? [J/n]: " answer; then
             answer="${answer:-j}"
         else
             answer="n"
         fi
         case "${answer,,}" in
             j|ja|y|yes)
-                log "Lade Template '$TEMPLATE' nach..."
+                log "Lade Image '$dl_default' nach..."
                 pveam update
-                pveam download local "$TEMPLATE"
-                detect_template
+                pveam download local "$dl_default"
                 ;;
         esac
+        images=$(list_os_images)
     fi
-    if [[ -z "$OS_TEMPLATE" ]]; then
-        err "Kein Debian-Template gefunden. Manuell nachladen: pveam update && pveam download local $TEMPLATE"
+    if [[ -z "$images" ]]; then
+        err "Keine OS-Images auf dem Node gefunden. Manuell nachladen: pveam update && pveam download local $TEMPLATE"
     fi
-    # Auswahl des OS-Images: alle verfügbaren Images anzeigen und fragen;
-    # Default ist die höchste verfügbare Debian-Version. Bei EOF (nicht-interaktiv)
-    # wird der Default verwendet.
-    local images default_img choice
-    images=$(list_os_images)
-    if [[ -n "$images" ]]; then
-        default_img=$(default_os_image)
-        [[ -n "$default_img" ]] || default_img=$(head -1 <<<"$images")
-        log "Verfügbare OS-Images auf dem Node:"
-        while read -r img; do log "  - $img"; done <<<"$images"
-        if read -r -p "Welches OS-Image verwenden? [$default_img]: " choice; then
-            choice="${choice:-$default_img}"
-        else
-            choice="$default_img"
-            log "Keine Eingabe möglich — verwende Default: $choice"
-        fi
-        if ! grep -qx -- "$choice" <<<"$images"; then
-            err "OS-Image '$choice' ist auf diesem Node nicht verfügbar."
-        fi
-        OS_TEMPLATE="local:vztmpl/$choice"
+    # Anzeige und TAB-Completion über die nackten Dateinamen (ohne local:vztmpl/)
+    local names
+    names=$(sed 's|^local:vztmpl/||' <<<"$images")
+    default_img=$(default_os_image "$names")
+    [[ -n "$default_img" ]] || default_img=$(head -1 <<<"$names")
+    log "Verfügbare OS-Images auf dem Node (heruntergeladen):"
+    while read -r img; do log "  - $img"; done <<<"$names"
+    if ask_complete "Welches OS-Image verwenden? [$default_img]: " choice "$names"; then
+        choice="${choice:-$default_img}"
+    else
+        choice="$default_img"
+        log "Keine Eingabe möglich — verwende Default: $choice"
     fi
+    if ! grep -qx -- "$choice" <<<"$names"; then
+        err "OS-Image '$choice' ist auf diesem Node nicht verfügbar."
+    fi
+    OS_TEMPLATE="local:vztmpl/$choice"
     log "Verwende Template: $OS_TEMPLATE"
 }
 
