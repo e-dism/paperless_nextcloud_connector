@@ -162,7 +162,7 @@ RestartSec=10
 | Problem | Lösung |
 |---------|--------|
 | `pct: command not found` | Script auf dem Proxmox-Host ausführen, nicht im Container |
-| `Kein Debian-Template gefunden` | `pveam update && pveam download local debian-12-standard` |
+| `Kein Debian-Template gefunden` | Das Script fragt, ob nachgeladen werden soll (`pveam update && pveam download local debian-12-standard`); bei „n“ Abbruch mit diesem Befehl als Hinweis |
 | `Container-ID bereits vergeben` | Die ID kann von einer VM belegt sein (gemeinsamer ID-Pool) — andere ID wählen (`--ctid 152`) |
 | `git clone fehlgeschlagen` | SSH-Key hinterlegen oder HTTPS mit Credentials |
 | Service startet nicht | `journalctl -u paperless-connector -n 50` prüfen |
