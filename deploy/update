@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+#
+# update — Aktualisiert den paperless-nextcloud-connector im LXC-Container
+# auf die aktuelle Version von GitHub (Branch: main).
+#
+# Ausführung IM Container (z.B. vom Proxmox-Host aus):
+#   pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
+#
+# oder im Container direkt:
+#   cd /opt/paperless-nextcloud-connector && ./deploy/update
+#
+# Was passiert:
+#   1. git fetch + reset auf origin/main (aktuelle Version von GitHub)
+#   2. uv sync --no-dev (Abhängigkeiten aktualisieren)
+#   3. systemd-Service paperless-connector neu starten
+#
+# Hinweis: config.yaml und .env sind git-ignoriert und bleiben erhalten.
+
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-/opt/paperless-nextcloud-connector}"
+BRANCH="${BRANCH:-main}"
+SERVICE="paperless-connector.service"
+
+log()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
+warn() { echo -e "\033[1;33m[WARN]\033[0m $*" >&2; }
+err()  { echo -e "\033[0;31m[ERROR]\033[0m $*" >&2; exit 1; }
+
+[[ -d "$APP_DIR/.git" ]] || err "Kein Git-Repository in $APP_DIR gefunden. Wurde der Container mit --repo-url deployed?"
+
+log "Aktualisiere Connector in $APP_DIR (Branch: $BRANCH)..."
+
+cd "$APP_DIR"
+
+log "Lade aktuelle Version von GitHub..."
+git fetch origin "$BRANCH"
+git reset --hard "origin/$BRANCH"
+log "Git-Stand: $(git rev-parse --short HEAD) ($(git log -1 --format=%s))"
+
+export PATH="$HOME/.local/bin:$PATH"
+command -v uv &>/dev/null || err "uv nicht gefunden. Bitte zuerst deploy-proxmox-lxc.sh ausführen."
+
+log "Synchronisiere Python-Abhängigkeiten (uv sync --no-dev)..."
+uv sync --no-dev
+
+log "Starte Service $SERVICE neu..."
+systemctl restart "$SERVICE"
+
+log ""
+log "=========================================="
+log "  Update abgeschlossen!"
+log "=========================================="
+log "Version:  $(git rev-parse --short HEAD)"
+log ""
+systemctl status "$SERVICE" --no-pager || true
+log "Logs: journalctl -u $SERVICE -f"

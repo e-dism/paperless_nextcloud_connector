@@ -85,6 +85,21 @@ journalctl -u paperless-connector -f
 systemctl restart paperless-connector
 ```
 
+## Update to the latest version
+
+The `deploy/update` script runs **inside the container** and updates the
+connector to the current version from GitHub (branch `main`), refreshes the
+Python dependencies with `uv sync --no-dev` and restarts the service.
+`config.yaml` and `.env` are kept (they are git-ignored).
+
+```bash
+# From the Proxmox host
+pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
+
+# Or inside the container
+cd /opt/paperless-nextcloud-connector && ./deploy/update
+```
+
 ## Systemd service
 
 The service runs as `paperless-connector.service`:
