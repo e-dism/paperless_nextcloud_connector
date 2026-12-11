@@ -89,6 +89,8 @@ Diese Standard-Einstellungen verwenden? [J/n]:
 - **Enter / j** — die Defaults werden übernommen (ohne `--ctid` wird die nächste freie
   Container-ID auf dem Proxmox-Node vorgeschlagen, ermittelt über `pct list`).
 - **n** — jede Einstellung kann einzeln angepasst werden (Enter = vorgeschlagener Wert).
+  Die Storage-Abfrage listet alle erkannten Storages mit `rootfs`-Content
+  (z. B. `Storage (verfügbar: local, local-lvm) [local-lvm]:`).
 
 Ohne TTY (z. B. One-Liner via `bash -c "$(curl ...)"`) laufen keine Prompts; die
 Defaults bzw. die per Optionen übergebenen Werte werden direkt verwendet.
