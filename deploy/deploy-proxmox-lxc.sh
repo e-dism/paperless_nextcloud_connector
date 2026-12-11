@@ -17,7 +17,8 @@
 # Optionen:
 #   --ctid ID          Container-ID (Default: nächste freie ID auf dem Node)
 #   --repo-url URL     Git-Repo-URL (clone via HTTPS/SSH)
-#   --repo-path PATH   Lokaler Pfad zum Repo (copy, z.B. NFS-Mount)
+#                      (Default: https://github.com/e-dism/paperless_nextcloud_connector.git)
+#   --repo-path PATH   Lokaler Pfad zum Repo (copy, z.B. NFS-Mount; überschreibt --repo-url)
 #   --hostname NAME    Hostname des Containers (Standard: paperless-connector)
 #   --ip ADDR/CIDR     Statische IP (z.B. 192.168.0.150/24, Default: DHCP)
 #   --gateway IP       Gateway (bei statischer IP, Default: 192.168.0.1)
@@ -51,7 +52,7 @@ set -euo pipefail
 # Konfiguration (Defaults)
 # =============================================================================
 CTID=""
-REPO_URL=""
+REPO_URL="https://github.com/e-dism/paperless_nextcloud_connector.git"
 REPO_PATH=""
 HOSTNAME="paperless-connector"
 IP_CONFIG="dhcp"
@@ -262,7 +263,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --ctid)         CTID="$2"; shift 2 ;;
         --repo-url)     REPO_URL="$2"; shift 2 ;;
-        --repo-path)    REPO_PATH="$2"; shift 2 ;;
+        --repo-path)    REPO_PATH="$2"; REPO_URL=""; shift 2 ;;
         --hostname)     HOSTNAME="$2"; shift 2 ;;
         --ip)           IP_CONFIG="$2"; shift 2 ;;
         --gateway)      GATEWAY="$2"; shift 2 ;;
