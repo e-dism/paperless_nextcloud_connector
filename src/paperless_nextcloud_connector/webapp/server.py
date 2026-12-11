@@ -1,0 +1,800 @@
+"""
+HTTP-Server f\u00fcr die WebApp.
+
+Server-gerenderte Weboberfl\u00e4che (nur Standardbibliothek) mit:
+- Login/Logout (Session-Cookie, CSRF-Schutz)
+- Dashboard mit Connector-\u00dcbersicht
+- Connector anlegen/bearbeiten/l\u00f6schen (Admins f\u00fcr beliebige Benutzer,
+  Benutzer nur f\u00fcr sich selbst; Watch-Ordner und Paperless-Tags frei w\u00e4hlbar)
+- Benutzerverwaltung (nur Admins)
+- Log-Einsicht (Ringpuffer der Anwendungslogs)
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import secrets
+from collections import deque
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlsplit
+
+from .auth import (
+    csrf_token,
+    hash_password,
+    new_session_token,
+    session_expiry,
+    verify_csrf,
+    verify_password,
+)
+from .db import Database, connector_tags
+
+logger = logging.getLogger(__name__)
+
+SESSION_COOKIE = 'pnc_session'
+
+PAGE_STYLE = """
+* { box-sizing: border-box; }
+body { font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; margin: 0;
+       background: #f4f5f7; color: #1c1e21; }
+header { background: #2c3e50; color: #fff; padding: 0.8rem 1.5rem;
+         display: flex; align-items: center; gap: 1.5rem; }
+header .brand { font-weight: 700; font-size: 1.1rem; }
+header nav a { color: #cfd8e3; text-decoration: none; margin-right: 1rem; }
+header nav a:hover { color: #fff; }
+header .spacer { flex: 1; }
+header .user { color: #cfd8e3; font-size: 0.9rem; }
+main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
+.card { background: #fff; border-radius: 8px; padding: 1.25rem 1.5rem;
+        margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+h1 { font-size: 1.4rem; margin-top: 0; }
+h2 { font-size: 1.1rem; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid #e4e6eb;
+         vertical-align: top; }
+th { background: #f0f2f5; font-weight: 600; }
+label { display: block; margin: 0.7rem 0 0.2rem; font-weight: 600; font-size: 0.9rem; }
+input[type=text], input[type=password], input[type=url], select, textarea {
+  width: 100%; padding: 0.45rem 0.6rem; border: 1px solid #ccd0d5;
+  border-radius: 5px; font-size: 0.95rem; }
+textarea { font-family: inherit; }
+button, .btn { background: #2c3e50; color: #fff; border: none; border-radius: 5px;
+  padding: 0.5rem 1rem; font-size: 0.95rem; cursor: pointer; text-decoration: none;
+  display: inline-block; margin-top: 0.8rem; }
+button.danger, .btn.danger { background: #c0392b; }
+button.secondary, .btn.secondary { background: #7f8c9b; }
+.btn.small, button.small { padding: 0.25rem 0.6rem; font-size: 0.85rem; margin-top: 0; }
+.notice { background: #e8f5e9; border: 1px solid #a5d6a7; color: #1b5e20;
+  border-radius: 5px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
+.error { background: #fdecea; border: 1px solid #f5b7b1; color: #922b21;
+  border-radius: 5px; padding: 0.6rem 0.9rem; margin-bottom: 1rem; }
+.muted { color: #65676b; font-size: 0.85rem; }
+code { background: #f0f2f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
+.logline { font-family: 'SFMono-Regular', Consolas, monospace; font-size: 0.82rem;
+  padding: 0.3rem 0.6rem; border-bottom: 1px solid #eef0f2; white-space: pre-wrap;
+  word-break: break-all; }
+.loglevel-DEBUG { color: #5f6368; }
+.loglevel-INFO { color: #1a73e8; }
+.loglevel-WARNING { color: #b06000; }
+.loglevel-ERROR, .loglevel-CRITICAL { color: #c0392b; font-weight: 600; }
+"""
+
+
+def esc(value: object) -> str:
+    """HTML-escaped Ausgabe eines Wertes."""
+    return html.escape(str(value), quote=True)
+
+
+def parse_tags(text: str) -> list[str]:
+    """Parst eine kommaseparierte/zeilenweise Tag-Liste.
+
+    Args:
+        text: Roher Text aus dem Formularfeld.
+
+    Returns:
+        Liste eindeutiger, getrimmter Tag-Namen (Reihenfolge erhalten).
+    """
+    tags: list[str] = []
+    for part in re.split(r'[,\n]', text or ''):
+        tag = part.strip()
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags
+
+
+def normalize_watch_folder(folder: str) -> str:
+    """Stellt sicher, dass der Watch-Ordner mit ``/`` beginnt."""
+    folder = (folder or '').strip()
+    if not folder:
+        return '/'
+    return folder if folder.startswith('/') else '/' + folder
+
+
+class RingBufferHandler(logging.Handler):
+    """Logging-Handler, der die letzten N Eintr\u00e4ge im Speicher h\u00e4lt.
+
+    Wird an den Root-Logger geh\u00e4ngt und erm\u00f6glicht die Log-Einsicht
+    in der WebApp.
+    """
+
+    def __init__(self, capacity: int = 1000) -> None:
+        super().__init__()
+        self.capacity = capacity
+        self.records: deque[dict] = deque(maxlen=capacity)
+        self.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s',
+                                              datefmt='%Y-%m-%d %H:%M:%S'))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.records.append({
+                'time': self.formatter.formatTime(record, '%Y-%m-%d %H:%M:%S'),
+                'level': record.levelname,
+                'logger': record.name,
+                'message': record.getMessage(),
+            })
+        except Exception:
+            self.handleError(record)
+
+
+class WebApp:
+    """Kern der WebApp: Datenbank, Sessions, Routen und Templating.
+
+    Attributes:
+        db: Die SQLite-Datenbank.
+        secret: Server-Secret f\u00fcr CSRF-Tokens.
+        log_buffer: Ringpuffer f\u00fcr die Log-Einsicht.
+    """
+
+    def __init__(self, db_path: str, secret: bytes | None = None) -> None:
+        self.db = Database(db_path)
+        self.secret = secret if secret is not None else secrets.token_bytes(32)
+        self.log_buffer = RingBufferHandler()
+
+    def install_log_handler(self, level: str = "INFO") -> None:
+        """H\u00e4ngt den Ringpuffer-Handler an den Root-Logger (für die Log-Seite)."""
+        root = logging.getLogger()
+        root.setLevel(getattr(logging, level.upper(), logging.INFO))
+        if not any(isinstance(h, RingBufferHandler) for h in root.handlers):
+            root.addHandler(self.log_buffer)
+
+    # ------------------------------------------------------------------
+    # Templating
+    # ------------------------------------------------------------------
+
+    def page(self, title: str, content: str, user: dict | None = None,
+             notice: str = '', error: str = '') -> str:
+        """Rendert eine vollst\u00e4ndige HTML-Seite mit Navigation."""
+        if user:
+            nav = (
+                '<a href="/">Dashboard</a>'
+                '<a href="/connectors/new">Connector anlegen</a>'
+                + ('<a href="/users">Benutzer</a>' if user['role'] == 'admin' else '')
+                + '<a href="/logs">Logs</a>'
+            )
+            user_box = (f'<span class="user">{esc(user["username"])} '
+                        f'({"Admin" if user["role"] == "admin" else "Benutzer"})</span>'
+                        f'<form method="post" action="/logout" style="display:inline">'
+                        f'<button class="small secondary" type="submit">Abmelden</button></form>')
+        else:
+            nav = ''
+            user_box = ''
+        notice_html = f'<div class="notice">{esc(notice)}</div>' if notice else ''
+        error_html = f'<div class="error">{esc(error)}</div>' if error else ''
+        return f"""<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)} - paperless-nextcloud-connector</title>
+<style>{PAGE_STYLE}</style>
+</head>
+<body>
+<header><span class="brand">paperless-nextcloud-connector</span>
+<nav>{nav}</nav><span class="spacer"></span>{user_box}</header>
+<main>
+{notice_html}{error_html}
+{content}
+</main>
+</body>
+</html>"""
+
+    def login_page(self, error: str = '') -> str:
+        """Rendert die Login-Seite."""
+        content = f"""
+<div class="card" style="max-width:380px;margin:3rem auto">
+<h1>Anmelden</h1>
+<form method="post" action="/login">
+<label for="username">Benutzername</label>
+<input type="text" id="username" name="username" required autofocus autocomplete="username">
+<label for="password">Passwort</label>
+<input type="password" id="password" name="password" required autocomplete="current-password">
+<button type="submit">Anmelden</button>
+</form>
+</div>"""
+        return self.page('Anmelden', content, error=error)
+
+    # ------------------------------------------------------------------
+    # Formulare
+    # ------------------------------------------------------------------
+
+    def _connector_form(self, action: str, csrf: str, conn: dict | None,
+                        users: list | None, selected_user_id: int | None,
+                        error: str = '') -> str:
+        """Rendert das Connector-Formular (anlegen/bearbeiten)."""
+        c = conn or {}
+        raw_tags = c.get('paperless_tags', '')
+        if isinstance(raw_tags, str):
+            tags_value = raw_tags
+        else:
+            tags_value = ', '.join(connector_tags(c)) if c else ''
+        if users is not None:
+            options = ''.join(
+                f'<option value="{u["id"]}"{" selected" if u["id"] == selected_user_id else ""}>'
+                f'{esc(u["username"])}</option>'
+                for u in users
+            )
+            owner_field = (f'<label for="user_id">Besitzer</label>'
+                           f'<select id="user_id" name="user_id">{options}</select>')
+        else:
+            owner_field = ''
+        hint = ('<p class="muted">Leere Passwortfelder werden beim Speichern beibehalten.</p>'
+                if c else '')
+        return f"""
+<div class="card">
+<h1>{'Connector bearbeiten' if c else 'Connector anlegen'}</h1>
+<form method="post" action="{esc(action)}">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
+{owner_field}
+<label for="name">Name</label>
+<input type="text" id="name" name="name" required value="{esc(c.get('name', ''))}">
+<h2>Paperless-ngx</h2>
+<label for="paperless_base_url">Basis-URL</label>
+<input type="url" id="paperless_base_url" name="paperless_base_url" required
+       placeholder="https://paperless.example.com" value="{esc(c.get('paperless_base_url', ''))}">
+<label for="paperless_token">API-Token</label>
+<input type="password" id="paperless_token" name="paperless_token" {'' if c else 'required'}
+       value="{esc(c.get('paperless_token', '')) if c else ''}" autocomplete="off">
+<label for="paperless_tags">Paperless-Tags (kommagetrennt)</label>
+<input type="text" id="paperless_tags" name="paperless_tags"
+       placeholder="z.B. Nextcloud-Sync, Rechnung" value="{esc(tags_value)}">
+<h2>Nextcloud</h2>
+<label for="nextcloud_base_url">Basis-URL</label>
+<input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required
+       placeholder="https://cloud.example.com" value="{esc(c.get('nextcloud_base_url', ''))}">
+<label for="nextcloud_username">Benutzername</label>
+<input type="text" id="nextcloud_username" name="nextcloud_username" required
+       value="{esc(c.get('nextcloud_username', ''))}">
+<label for="nextcloud_password">App-Passwort</label>
+<input type="password" id="nextcloud_password" name="nextcloud_password" {'' if c else 'required'}
+       value="{esc(c.get('nextcloud_password', '')) if c else ''}" autocomplete="off">
+<label for="watch_folder">Zu \u00fcberwachender Ordner (relativ zum WebDAV-Root)</label>
+<input type="text" id="watch_folder" name="watch_folder" required
+       placeholder="/Paperless-Uploads" value="{esc(c.get('watch_folder', '/'))}">
+{hint}
+<button type="submit">Speichern</button>
+<a class="btn secondary" href="/">Abbrechen</a>
+</form>
+</div>"""
+
+    # ------------------------------------------------------------------
+    # Request-Handling
+    # ------------------------------------------------------------------
+
+    def handle(self, handler: BaseHTTPRequestHandler, method: str) -> None:
+        """Dispatcht eine HTTP-Anfrage an die passende Route."""
+        split = urlsplit(handler.path)
+        path = split.path
+        query = dict(parse_qsl(split.query))
+
+        form: dict[str, str] = {}
+        if method == 'POST':
+            length = int(handler.headers.get('Content-Length') or 0)
+            body = handler.rfile.read(length).decode('utf-8', errors='replace') if length else ''
+            form = dict(parse_qsl(body))
+
+        cookie_header = handler.headers.get('Cookie', '')
+        jar = cookies.SimpleCookie()
+        try:
+            jar.load(cookie_header)
+        except cookies.CookieError:
+            pass
+        session_token = jar[SESSION_COOKIE].value if SESSION_COOKIE in jar else ''
+        user = self.db.get_session_user(session_token) if session_token else None
+        user_dict = dict(user) if user else None
+
+        routes = [
+            ('GET', r'^/login$', self.route_login_get, False),
+            ('POST', r'^/login$', self.route_login_post, False),
+            ('POST', r'^/logout$', self.route_logout, True),
+            ('GET', r'^/$', self.route_dashboard, True),
+            ('GET', r'^/connectors/new$', self.route_connector_new_get, True),
+            ('POST', r'^/connectors/new$', self.route_connector_new_post, True),
+            ('GET', r'^/connectors/(\d+)/edit$', self.route_connector_edit_get, True),
+            ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
+            ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
+            ('GET', r'^/users$', self.route_users, True),
+            ('GET', r'^/users/new$', self.route_user_new_get, True),
+            ('POST', r'^/users/new$', self.route_user_new_post, True),
+            ('GET', r'^/users/(\d+)/edit$', self.route_user_edit_get, True),
+            ('POST', r'^/users/(\d+)/edit$', self.route_user_edit_post, True),
+            ('POST', r'^/users/(\d+)/delete$', self.route_user_delete, True),
+            ('GET', r'^/logs$', self.route_logs, True),
+        ]
+
+        for r_method, pattern, func, needs_auth in routes:
+            if r_method != method:
+                continue
+            match = re.match(pattern, path)
+            if not match:
+                continue
+            if needs_auth and user_dict is None:
+                self.redirect(handler, '/login')
+                return
+            try:
+                func(handler, user_dict, session_token, query, form, *match.groups())
+            except Exception as e:
+                logger.exception("Fehler bei %s %s", method, path)
+                self.send_html(handler, 500, self.page(
+                    'Fehler', f'<div class="card"><h1>Interner Fehler</h1>'
+                              f'<p>{esc(e)}</p></div>', user_dict))
+            return
+
+        self.send_html(handler, 404, self.page(
+            'Nicht gefunden', '<div class="card"><h1>404 - Seite nicht gefunden</h1></div>',
+            user_dict))
+
+    # -- Hilfsmethoden f\u00fcr Antworten --------------------------------
+
+    def send_html(self, handler: BaseHTTPRequestHandler, status: int, body: str,
+                  extra_headers: list[tuple[str, str]] | None = None) -> None:
+        data = body.encode('utf-8')
+        handler.send_response(status)
+        handler.send_header('Content-Type', 'text/html; charset=utf-8')
+        handler.send_header('Content-Length', str(len(data)))
+        for key, value in (extra_headers or []):
+            handler.send_header(key, value)
+        handler.end_headers()
+        handler.wfile.write(data)
+
+    def redirect(self, handler: BaseHTTPRequestHandler, location: str,
+                 extra_headers: list[tuple[str, str]] | None = None) -> None:
+        handler.send_response(303)
+        handler.send_header('Location', location)
+        for key, value in (extra_headers or []):
+            handler.send_header(key, value)
+        handler.send_header('Content-Length', '0')
+        handler.end_headers()
+
+    def check_csrf(self, user_dict: dict, session_token: str, form: dict) -> bool:
+        return verify_csrf(self.secret, session_token, form.get('csrf', ''))
+
+    def can_manage_connector(self, user_dict: dict, conn: dict) -> bool:
+        """Admins d\u00fcrfen alle Connectoren verwalten, Benutzer nur eigene."""
+        return user_dict['role'] == 'admin' or conn['user_id'] == user_dict['id']
+
+    # ------------------------------------------------------------------
+    # Routen: Auth
+    # ------------------------------------------------------------------
+
+    def route_login_get(self, handler, user, token, query, form) -> None:
+        if user:
+            self.redirect(handler, '/')
+            return
+        self.send_html(handler, 200, self.login_page())
+
+    def route_login_post(self, handler, user, token, query, form) -> None:
+        username = form.get('username', '').strip()
+        password = form.get('password', '')
+        row = self.db.get_user_by_name(username)
+        if row is None or not verify_password(password, row['password_hash']):
+            logger.warning("Fehlgeschlagener Login-Versuch f\u00fcr Benutzer '%s'", username)
+            self.send_html(handler, 401, self.login_page('Benutzername oder Passwort falsch.'))
+            return
+        new_token = new_session_token()
+        self.db.create_session(new_token, row['id'], session_expiry())
+        logger.info("Benutzer '%s' angemeldet.", username)
+        cookie = (f'{SESSION_COOKIE}={new_token}; Path=/; HttpOnly; SameSite=Lax')
+        self.redirect(handler, '/', extra_headers=[('Set-Cookie', cookie)])
+
+    def route_logout(self, handler, user, token, query, form) -> None:
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        if token:
+            self.db.delete_session(token)
+        cookie = f'{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
+        self.redirect(handler, '/login', extra_headers=[('Set-Cookie', cookie)])
+
+    # ------------------------------------------------------------------
+    # Routen: Dashboard & Connectoren
+    # ------------------------------------------------------------------
+
+    def route_dashboard(self, handler, user, token, query, form) -> None:
+        notice = query.get('notice', '')
+        if user['role'] == 'admin':
+            rows = self.db.list_connectors()
+        else:
+            rows = self.db.list_connectors(user_id=user['id'])
+        body_rows = []
+        for c in rows:
+            tags = ', '.join(connector_tags(c)) or '<span class="muted">-</span>'
+            body_rows.append(
+                '<tr>'
+                f'<td>{esc(c["name"])}</td>'
+                f'<td>{esc(c["owner"])}</td>'
+                f'<td><code>{esc(c["watch_folder"])}</code></td>'
+                f'<td>{esc(tags)}</td>'
+                f'<td><a class="btn small" href="/connectors/{c["id"]}/edit">Bearbeiten</a> '
+                f'<form method="post" action="/connectors/{c["id"]}/delete" style="display:inline">'
+                f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
+                f'<button class="small danger" type="submit">L\u00f6schen</button></form></td>'
+                '</tr>'
+            )
+        table = (
+            '<table><tr><th>Name</th><th>Besitzer</th><th>Nextcloud-Ordner</th>'
+            '<th>Paperless-Tags</th><th>Aktionen</th></tr>' + ''.join(body_rows) + '</table>'
+            if body_rows else
+            '<p class="muted">Noch keine Connectoren vorhanden. '
+            '<a href="/connectors/new">Jetzt einen anlegen</a>.</p>'
+        )
+        content = f'<div class="card"><h1>Connectoren</h1>{table}</div>'
+        self.send_html(handler, 200, self.page('Dashboard', content, user, notice=notice))
+
+    def _connector_form_data(self, form: dict) -> tuple[dict, list[str]]:
+        """Validiert das Connector-Formular.
+
+        Returns:
+            Tuple aus (Daten-Dict, Fehlerliste).
+        """
+        errors: list[str] = []
+        required = ['name', 'paperless_base_url', 'nextcloud_base_url',
+                    'nextcloud_username', 'watch_folder']
+        data = {key: (form.get(key) or '').strip() for key in required}
+        data['paperless_token'] = (form.get('paperless_token') or '').strip()
+        data['nextcloud_password'] = (form.get('nextcloud_password') or '').strip()
+        data['watch_folder'] = normalize_watch_folder(data['watch_folder'])
+        data['paperless_tags'] = parse_tags(form.get('paperless_tags', ''))
+        for key in required:
+            if not data[key]:
+                errors.append(f"Pflichtfeld fehlt: {key}")
+        if not data['paperless_token']:
+            errors.append("Pflichtfeld fehlt: paperless_token")
+        if not data['nextcloud_password']:
+            errors.append("Pflichtfeld fehlt: nextcloud_password")
+        for key in ('paperless_base_url', 'nextcloud_base_url'):
+            if data[key] and not re.match(r'^https?://', data[key]):
+                errors.append(f"{key} muss mit http:// oder https:// beginnen")
+        return data, errors
+
+    def route_connector_new_get(self, handler, user, token, query, form) -> None:
+        users = self.db.list_users() if user['role'] == 'admin' else None
+        selected = user['id']
+        content = self._connector_form('/connectors/new', csrf_token(self.secret, token),
+                                       None, users, selected)
+        self.send_html(handler, 200, self.page('Connector anlegen', content, user))
+
+    def route_connector_new_post(self, handler, user, token, query, form) -> None:
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        if user['role'] == 'admin':
+            try:
+                owner_id = int(form.get('user_id', ''))
+            except ValueError:
+                owner_id = user['id']
+            if self.db.get_user(owner_id) is None:
+                owner_id = user['id']
+        else:
+            owner_id = user['id']
+        data, errors = self._connector_form_data(form)
+        if errors:
+            users = self.db.list_users() if user['role'] == 'admin' else None
+            content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
+                self._connector_form('/connectors/new', csrf_token(self.secret, token),
+                                     {**form, 'paperless_tags': form.get('paperless_tags', '')},
+                                     users, owner_id)
+            self.send_html(handler, 400, self.page('Connector anlegen', content, user))
+            return
+        conn_id = self.db.create_connector(
+            user_id=owner_id,
+            name=data['name'],
+            paperless_base_url=data['paperless_base_url'].rstrip('/'),
+            paperless_token=data['paperless_token'],
+            nextcloud_base_url=data['nextcloud_base_url'].rstrip('/'),
+            nextcloud_username=data['nextcloud_username'],
+            nextcloud_password=data['nextcloud_password'],
+            watch_folder=data['watch_folder'],
+            paperless_tags=data['paperless_tags'],
+        )
+        owner = self.db.get_user(owner_id)
+        logger.info("Connector '%s' (ID %s) angelegt f\u00fcr Benutzer '%s' von '%s'.",
+                    data['name'], conn_id, owner['username'], user['username'])
+        self.redirect(handler, '/?notice=' + esc('Connector erfolgreich angelegt.'))
+
+    def _load_connector_for_user(self, user: dict, conn_id: str) -> dict | None:
+        try:
+            cid = int(conn_id)
+        except ValueError:
+            return None
+        row = self.db.get_connector(cid)
+        if row is None or not self.can_manage_connector(user, row):
+            return None
+        return dict(row)
+
+    def route_connector_edit_get(self, handler, user, token, query, form, conn_id: str) -> None:
+        conn = self._load_connector_for_user(user, conn_id)
+        if conn is None:
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            return
+        content = self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
+                                       conn, None, user['id'])
+        self.send_html(handler, 200, self.page('Connector bearbeiten', content, user))
+
+    def route_connector_edit_post(self, handler, user, token, query, form, conn_id: str) -> None:
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        conn = self._load_connector_for_user(user, conn_id)
+        if conn is None:
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            return
+        data, errors = self._connector_form_data(form)
+        # Leere Passwortfelder beim Bearbeiten beibehalten
+        if not data['paperless_token']:
+            data['paperless_token'] = conn['paperless_token']
+            errors = [e for e in errors if 'paperless_token' not in e]
+        if not data['nextcloud_password']:
+            data['nextcloud_password'] = conn['nextcloud_password']
+            errors = [e for e in errors if 'nextcloud_password' not in e]
+        if errors:
+            merged = {**conn, **form}
+            content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
+                self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
+                                     merged, None, user['id'])
+            self.send_html(handler, 400, self.page('Connector bearbeiten', content, user))
+            return
+        self.db.update_connector(
+            conn['id'],
+            name=data['name'],
+            paperless_base_url=data['paperless_base_url'].rstrip('/'),
+            paperless_token=data['paperless_token'],
+            nextcloud_base_url=data['nextcloud_base_url'].rstrip('/'),
+            nextcloud_username=data['nextcloud_username'],
+            nextcloud_password=data['nextcloud_password'],
+            watch_folder=data['watch_folder'],
+            paperless_tags=data['paperless_tags'],
+        )
+        logger.info("Connector '%s' (ID %s) von '%s' aktualisiert.", data['name'], conn['id'], user['username'])
+        self.redirect(handler, '/?notice=' + esc('Connector erfolgreich gespeichert.'))
+
+    def route_connector_delete(self, handler, user, token, query, form, conn_id: str) -> None:
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        conn = self._load_connector_for_user(user, conn_id)
+        if conn is None:
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            return
+        self.db.delete_connector(conn['id'])
+        logger.info("Connector '%s' (ID %s) von '%s' gel\u00f6scht.", conn['name'], conn['id'], user['username'])
+        self.redirect(handler, '/?notice=' + esc('Connector gel\u00f6scht.'))
+
+    # ------------------------------------------------------------------
+    # Routen: Benutzerverwaltung (nur Admins)
+    # ------------------------------------------------------------------
+
+    def _require_admin(self, handler, user) -> bool:
+        if user['role'] != 'admin':
+            self.send_html(handler, 403, self.page(
+                'Fehler', '<div class="card"><p>Nur Admins d\u00fcrfen auf diesen Bereich zugreifen.</p></div>', user))
+            return False
+        return True
+
+    def route_users(self, handler, user, token, query, form) -> None:
+        if not self._require_admin(handler, user):
+            return
+        notice = query.get('notice', '')
+        rows = []
+        for u in self.db.list_users():
+            rows.append(
+                '<tr>'
+                f'<td>{esc(u["username"])}</td>'
+                f'<td>{"Admin" if u["role"] == "admin" else "Benutzer"}</td>'
+                f'<td>{esc(u["created_at"])}</td>'
+                f'<td><a class="btn small" href="/users/{u["id"]}/edit">Bearbeiten</a> '
+                + (f'<form method="post" action="/users/{u["id"]}/delete" style="display:inline">'
+                   f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
+                   f'<button class="small danger" type="submit">L\u00f6schen</button></form>'
+                   if u['id'] != user['id'] else '<span class="muted">(du selbst)</span>')
+                + '</td></tr>'
+            )
+        content = (f'<div class="card"><h1>Benutzer</h1>'
+                   f'<p><a class="btn small" href="/users/new">Neuen Benutzer anlegen</a></p>'
+                   f'<table><tr><th>Benutzername</th><th>Rolle</th><th>Erstellt</th><th>Aktionen</th></tr>'
+                   + ''.join(rows) + '</table></div>')
+        self.send_html(handler, 200, self.page('Benutzer', content, user, notice=notice))
+
+    def _user_form(self, action: str, csrf: str, u: dict | None, error: str = '') -> str:
+        """Rendert das Benutzer-Formular (anlegen/bearbeiten)."""
+        is_edit = u is not None
+        role_options = ''.join(
+            f'<option value="{r}"{" selected" if u and u["role"] == r else ""}>'
+            f'{"Admin" if r == "admin" else "Benutzer"}</option>'
+            for r in ('user', 'admin')
+        )
+        return f"""
+<div class="card" style="max-width:480px">
+<h1>{'Benutzer bearbeiten' if is_edit else 'Benutzer anlegen'}</h1>
+<form method="post" action="{esc(action)}">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
+<label for="username">Benutzername</label>
+<input type="text" id="username" name="username" required value="{esc(u["username"]) if is_edit else ''}">
+<label for="role">Rolle</label>
+<select id="role" name="role">{role_options}</select>
+<label for="password">{'Neues Passwort (leer = unver\u00e4ndert)' if is_edit else 'Passwort'}</label>
+<input type="password" id="password" name="password" {'' if is_edit else 'required'} autocomplete="new-password">
+<button type="submit">Speichern</button>
+<a class="btn secondary" href="/users">Abbrechen</a>
+</form>
+</div>"""
+
+    def route_user_new_get(self, handler, user, token, query, form) -> None:
+        if not self._require_admin(handler, user):
+            return
+        content = self._user_form('/users/new', csrf_token(self.secret, token), None)
+        self.send_html(handler, 200, self.page('Benutzer anlegen', content, user))
+
+    def route_user_new_post(self, handler, user, token, query, form) -> None:
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        username = form.get('username', '').strip()
+        password = form.get('password', '')
+        role = form.get('role', 'user')
+        if not username or not password:
+            content = f'<div class="error">Benutzername und Passwort sind Pflichtfelder.</div>' + \
+                self._user_form('/users/new', csrf_token(self.secret, token), None)
+            self.send_html(handler, 400, self.page('Benutzer anlegen', content, user))
+            return
+        try:
+            uid = self.db.create_user(username, hash_password(password), role)
+        except ValueError as e:
+            content = f'<div class="error">{esc(e)}</div>' + \
+                self._user_form('/users/new', csrf_token(self.secret, token), None)
+            self.send_html(handler, 400, self.page('Benutzer anlegen', content, user))
+            return
+        logger.info("Benutzer '%s' (ID %s, Rolle %s) von '%s' angelegt.", username, uid, role, user['username'])
+        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{username}' angelegt."))
+
+    def route_user_edit_get(self, handler, user, token, query, form, target_id: str) -> None:
+        if not self._require_admin(handler, user):
+            return
+        target = self.db.get_user(int(target_id))
+        if target is None:
+            self.send_html(handler, 404, self.page('Fehler', '<div class="card"><p>Benutzer nicht gefunden.</p></div>', user))
+            return
+        content = self._user_form(f'/users/{target_id}/edit', csrf_token(self.secret, token), dict(target))
+        self.send_html(handler, 200, self.page('Benutzer bearbeiten', content, user))
+
+    def route_user_edit_post(self, handler, user, token, query, form, target_id: str) -> None:
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        target = self.db.get_user(int(target_id))
+        if target is None:
+            self.send_html(handler, 404, self.page('Fehler', '<div class="card"><p>Benutzer nicht gefunden.</p></div>', user))
+            return
+        role = form.get('role', 'user')
+        password = form.get('password', '')
+        try:
+            self.db.update_user(
+                target['id'],
+                role=role,
+                password_hash=hash_password(password) if password else None,
+            )
+        except ValueError as e:
+            content = f'<div class="error">{esc(e)}</div>' + \
+                self._user_form(f'/users/{target_id}/edit', csrf_token(self.secret, token), dict(target))
+            self.send_html(handler, 400, self.page('Benutzer bearbeiten', content, user))
+            return
+        logger.info("Benutzer '%s' (ID %s) von '%s' aktualisiert.", target['username'], target['id'], user['username'])
+        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{target['username']}' gespeichert."))
+
+    def route_user_delete(self, handler, user, token, query, form, target_id: str) -> None:
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            return
+        target = self.db.get_user(int(target_id))
+        if target is None:
+            self.redirect(handler, '/users')
+            return
+        if target['id'] == user['id']:
+            self.redirect(handler, '/users?notice=' + esc('Du kannst dich nicht selbst l\u00f6schen.'))
+            return
+        if target['role'] == 'admin' and self.db.count_admins() <= 1:
+            self.redirect(handler, '/users?notice=' + esc('Der letzte Admin kann nicht gel\u00f6scht werden.'))
+            return
+        self.db.delete_user(target['id'])
+        logger.info("Benutzer '%s' (ID %s) von '%s' gel\u00f6scht.", target['username'], target['id'], user['username'])
+        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{target['username']}' gel\u00f6scht."))
+
+    # ------------------------------------------------------------------
+    # Routen: Logs
+    # ------------------------------------------------------------------
+
+    def route_logs(self, handler, user, token, query, form) -> None:
+        level = query.get('level', '')
+        search = query.get('q', '').strip().lower()
+        levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+        options = '<option value="">Alle</option>' + ''.join(
+            f'<option value="{l}"{" selected" if l == level else ""}>{l}</option>' for l in levels
+        )
+        entries = list(self.log_buffer.records)
+        if level:
+            entries = [e for e in entries if e['level'] == level]
+        if search:
+            entries = [e for e in entries if search in (e['message'] + ' ' + e['logger']).lower()]
+        entries.reverse()
+        lines = ''.join(
+            f'<div class="logline loglevel-{esc(e["level"])}">'
+            f'{esc(e["time"])} [{esc(e["level"])}] {esc(e["logger"])}: {esc(e["message"])}</div>'
+            for e in entries[:500]
+        ) or '<p class="muted">Keine Log-Eintr\u00e4ge vorhanden.</p>'
+        content = f"""
+<div class="card">
+<h1>Logs</h1>
+<form method="get" action="/logs" style="display:flex;gap:0.5rem;align-items:end;flex-wrap:wrap">
+<label style="margin:0">Level <select name="level" style="width:auto">{options}</select></label>
+<label style="margin:0">Suche <input type="text" name="q" value="{esc(query.get('q', ''))}" style="width:16rem"></label>
+<button type="submit" style="margin-top:0">Filtern</button>
+</form>
+<p class="muted">Die letzten {len(self.log_buffer.records)} Log-Eintr\u00e4ge (neueste zuerst).</p>
+<div style="background:#fff;border:1px solid #e4e6eb;border-radius:6px">{lines}</div>
+</div>"""
+        self.send_html(handler, 200, self.page('Logs', content, user))
+
+
+def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
+    """Erzeugt die Handler-Klasse f\u00fcr den HTTP-Server.
+
+    Args:
+        app: Die WebApp-Instanz.
+
+    Returns:
+        Eine BaseHTTPRequestHandler-Unterklasse.
+    """
+    class WebAppHandler(BaseHTTPRequestHandler):
+        server_version = 'PaperlessNextcloudConnectorWebApp/0.1'
+
+        def do_GET(self) -> None:
+            app.handle(self, 'GET')
+
+        def do_POST(self) -> None:
+            app.handle(self, 'POST')
+
+        def log_message(self, format: str, *args: object) -> None:
+            logger.debug("HTTP %s", format % args)
+
+    return WebAppHandler
+
+
+def create_server(app: WebApp, host: str = '127.0.0.1', port: int = 8080) -> ThreadingHTTPServer:
+    """Erstellt den HTTP-Server f\u00fcr die WebApp.
+
+    Args:
+        app: Die WebApp-Instanz.
+        host: Host/IP zum Binden (Standard: ``127.0.0.1``, nur lokal erreichbar).
+        port: Port (Standard: 8080).
+
+    Returns:
+        Ein konfigurierter ThreadingHTTPServer (noch nicht gestartet).
+    """
+    return ThreadingHTTPServer((host, port), make_handler(app))

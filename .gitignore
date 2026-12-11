@@ -35,6 +35,12 @@ Thumbs.db
 config.yaml
 *.local.yaml
 
+# WebApp-Datenbank (enthält Zugangsdaten, nicht committen!)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
 # Logs
 *.log
 logs/

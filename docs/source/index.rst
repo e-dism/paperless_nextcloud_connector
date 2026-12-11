@@ -21,6 +21,7 @@ von `Nextcloud <https://nextcloud.com/>`_ zu `Paperless-ngx <https://docs.paperl
 
    installation
    usage
+   webapp
    configuration
    api
    development

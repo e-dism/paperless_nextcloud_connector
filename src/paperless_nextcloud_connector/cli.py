@@ -5,12 +5,14 @@ Bietet Befehle zum:
 - Starten der kontinuierlichen Überwachung (``watch``)
 - Ausführen einer einmaligen Synchronisation (``sync``)
 - Testen der Verbindungen (``test``)
+- Starten der WebApp für Konfiguration & Administration (``serve``)
 - Erstellen einer Beispiel-Konfiguration (``init-config``)
 
 Example:
     paperless-nextcloud-connector watch --config config.yaml
     paperless-nextcloud-connector sync --config config.yaml
     paperless-nextcloud-connector test --config config.yaml
+    paperless-nextcloud-connector serve --port 8080
 """
 
 from __future__ import annotations
@@ -169,6 +171,54 @@ def cmd_test(args: argparse.Namespace) -> int:
         sync.close()
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Startet die WebApp zur Konfiguration und Administration.
+
+    Legt beim ersten Start automatisch einen Admin-Benutzer an. Das Passwort
+    wird aus der Umgebungsvariable ``PNC_ADMIN_PASSWORD`` \u00fcbernommen oder
+    generiert und einmalig auf der Konsole ausgegeben.
+
+    Args:
+        args: Die geparsten Kommandozeilen-Argumente.
+
+    Returns:
+        Exit-Code (0 = Erfolg, 1 = Fehler).
+    """
+    import os
+    import secrets
+
+    from .webapp.auth import hash_password
+    from .webapp.server import WebApp, create_server
+
+    setup_logging(args.log_level, args.log_file)
+
+    app = WebApp(args.db)
+    app.install_log_handler(args.log_level)
+
+    # Bootstrap: ersten Admin anlegen, falls noch keine Benutzer existieren
+    if not app.db.has_users():
+        admin_password = os.environ.get('PNC_ADMIN_PASSWORD') or secrets.token_urlsafe(16)
+        app.db.create_user('admin', hash_password(admin_password), role='admin')
+        print("=" * 60)
+        print("Erster Start: Admin-Benutzer 'admin' angelegt.")
+        print(f"Passwort: {admin_password}")
+        print("Bitte nach dem ersten Login \u00e4ndern! (Umgebungsvariable PNC_ADMIN_PASSWORD")
+        print("oder generiertes Passwort oben verwenden.)")
+        print("=" * 60)
+
+    server = create_server(app, host=args.host, port=args.port)
+    logger.info(f"WebApp l\u00e4uft auf http://{args.host}:{args.port} (Strg+C zum Beenden)")
+    print(f"WebApp erreichbar unter: http://{args.host}:{args.port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("WebApp wird beendet.")
+    finally:
+        server.server_close()
+        app.db.close()
+    return 0
+
+
 def cmd_init_config(args: argparse.Namespace) -> int:
     """Erstellt eine Beispiel-Konfigurationsdatei.
 
@@ -241,6 +291,39 @@ def create_parser() -> argparse.ArgumentParser:
     )
     add_config_arg(test_parser)
     test_parser.set_defaults(func=cmd_test)
+
+    # serve Befehl
+    serve_parser = subparsers.add_parser(
+        'serve',
+        help='Startet die WebApp zur Konfiguration und Administration (Login, Benutzer, Connectoren, Logs)',
+    )
+    serve_parser.add_argument(
+        '--host',
+        default='127.0.0.1',
+        help='Host/IP zum Binden (Standard: 127.0.0.1, nur lokal erreichbar)',
+    )
+    serve_parser.add_argument(
+        '--port',
+        type=int,
+        default=8080,
+        help='Port der WebApp (Standard: 8080)',
+    )
+    serve_parser.add_argument(
+        '--db',
+        default='connector.db',
+        help='Pfad zur SQLite-Datenbank der WebApp (Standard: connector.db)',
+    )
+    serve_parser.add_argument(
+        '--log-level',
+        default='INFO',
+        help='Log-Level der WebApp und des Log-Viewers (Standard: INFO)',
+    )
+    serve_parser.add_argument(
+        '--log-file',
+        default='',
+        help='Optionale Log-Datei (zus\u00e4tzlich zur Konsole und zum Web-Log-Viewer)',
+    )
+    serve_parser.set_defaults(func=cmd_serve)
 
     # init-config Befehl
     init_parser = subparsers.add_parser(

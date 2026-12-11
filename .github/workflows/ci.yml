@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Abhängigkeiten installieren
+        run: uv sync
+
+      - name: Syntax prüfen (compileall)
+        run: uv run python -m compileall -q src
+
+      - name: Smoke-Test WebApp (Auth, Datenbank, Connectoren)
+        run: |
+          uv run python -c "
+          import tempfile, os
+          from paperless_nextcloud_connector.webapp import WebApp
+          from paperless_nextcloud_connector.webapp.auth import hash_password, verify_password
+          h = hash_password('geheim')
+          assert verify_password('geheim', h)
+          assert not verify_password('falsch', h)
+          with tempfile.TemporaryDirectory() as d:
+              app = WebApp(os.path.join(d, 'smoke.db'))
+              uid = app.db.create_user('admin', h, role='admin')
+              assert uid == 1
+              cid = app.db.create_connector(
+                  user_id=uid, name='test-connector',
+                  paperless_base_url='https://paperless.example.com', paperless_token='tok',
+                  nextcloud_base_url='https://cloud.example.com',
+                  nextcloud_username='user', nextcloud_password='pw',
+                  watch_folder='/Watch', paperless_tags=['Tag1', 'Tag2'])
+              conn = app.db.get_connector(cid)
+              assert conn['name'] == 'test-connector'
+              assert conn['watch_folder'] == '/Watch'
+              assert app.db.list_connectors()[0]['owner'] == 'admin'
+              app.db.create_session('tok123', uid, '2999-01-01 00:00:00')
+              session_user = app.db.get_session_user('tok123')
+              assert session_user['username'] == 'admin'
+              app.db.delete_session('tok123')
+              assert app.db.get_session_user('tok123') is None
+          print('WebApp Smoke-Test OK')
+          "
