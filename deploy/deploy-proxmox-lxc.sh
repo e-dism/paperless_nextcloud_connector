@@ -180,6 +180,13 @@ ask_value() {
     printf -v "$var" '%s' "${v:-$default}"
 }
 
+# Fragt explizit nach dem Storage und listet die verfügbaren Optionen
+ask_storage() {
+    local avail_storages
+    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
+    ask_value "Storage (verfügbar: ${avail_storages:-unbekannt})" STORAGE "$STORAGE"
+}
+
 # Zeigt die Standard-Einstellungen an und fragt, ob sie übernommen werden sollen
 interactive_config() {
     log "=== Standard-Einstellungen ==="
@@ -196,6 +203,7 @@ interactive_config() {
     [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
     log "==============================="
     if ask_yes_no "Diese Standard-Einstellungen verwenden?" "yes"; then
+        ask_storage
         return
     fi
     log "Einstellungen anpassen (Enter übernimmt jeweils den vorgeschlagenen Wert):"
@@ -203,15 +211,13 @@ interactive_config() {
     ask_value "Hostname"            HOSTNAME     "$HOSTNAME"
     ask_value "IP (ADDR/CIDR|dhcp)" IP_CONFIG    "$IP_CONFIG"
     ask_value "Gateway"             GATEWAY      "$GATEWAY"
-    local avail_storages
-    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
-    ask_value "Storage (verfügbar: ${avail_storages:-unbekannt})" STORAGE "$STORAGE"
+    ask_storage
     ask_value "CPU-Kerne"           CORES        "$CORES"
     ask_value "RAM in MB"           MEMORY       "$MEMORY"
     ask_value "Disk in GB"          DISK_SIZE    "$DISK_SIZE"
     if ask_yes_no "Unprivileged (no|yes)" "yes"; then UNPRIVILEGED=1; else UNPRIVILEGED=0; fi
-    if [[ -z "$REPO_URL" && -z "$REPO_PATH" ]]; then
-        read -r -p "Git-Repo-URL (clone via HTTPS/SSH): " REPO_URL || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+    if [[ -z "$REPO_PATH" ]]; then
+        ask_value "Git-Repo-URL (clone via HTTPS/SSH)" REPO_URL "$REPO_URL"
     fi
 }
 
