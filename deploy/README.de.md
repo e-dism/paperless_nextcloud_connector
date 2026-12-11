@@ -67,6 +67,9 @@ sudo ./deploy-proxmox-lxc.sh \
 
 1. **Container erstellen** — Debian 12 LXC mit `pct create`
 2. **Basis-Pakete installieren** — Python 3, curl, git, systemd, uv
+2b. **Autologin an der Konsole** — root-Autologin an der Proxmox-Konsole (systemd-Drop-in
+    für `console-getty.service`, `agetty --autologin root`). Achtung: Die Container-Konsole
+    ist dann ohne Passwort erreichbar.
 3. **Repo übertragen** — `git clone` (URL) oder `tar` (lokaler Pfad)
 4. **Konfiguration kopieren** — `.env` und `config.yaml` in den Container
 5. **Python-Umgebung** — `uv sync --no-dev` (lädt Python 3.12 automatisch)

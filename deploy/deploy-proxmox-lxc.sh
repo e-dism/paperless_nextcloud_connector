@@ -31,7 +31,7 @@
 #   --env FILE         Pfad zur .env (kopiert in den Container)
 #   --unprivileged 0|1  Unprivileged Container (Default: 1)
 #   --start            Container nach Einrichtung starten
-#   --webapp yes|no    WebApp zusätzlich installieren (Default: interaktiv nachfragen)
+#   --webapp yes|no    WebApp zusätzlich installieren (Default: ja; --webapp no zum Deaktivieren)
 #   --admin-user NAME  Admin-Benutzername der WebApp (Default: interaktiv nachfragen)
 #   --admin-password P Admin-Passwort der WebApp (Default: interaktiv, verdeckt nachfragen)
 #   --help             Diese Hilfe anzeigen
@@ -324,7 +324,9 @@ ask_admin_credentials() {
                 echo "Das Passwort darf nicht leer sein."
             done
         else
-            err "WebApp soll installiert werden, aber --admin-password fehlt und stdin ist nicht interaktiv."
+            # nicht-interaktiv: zufälliges Passwort generieren und einmalig ausgeben
+            ADMIN_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')"
+            log "Kein --admin-password angegeben — generiertes Admin-Passwort: $ADMIN_PASSWORD"
         fi
     fi
 }
@@ -514,12 +516,17 @@ case "$WEBAPP" in
     yes|no) ;;
     ask)
         if [[ "$DRY_RUN" == true ]]; then
-            warn "Dry-Run-Modus: WebApp-Abfrage übersprungen (--webapp yes|no zum Simulieren)."
-            WEBAPP="no"
-        elif [[ -t 0 ]] && ask_yes_no "Soll die WebApp zusätzlich installiert werden?" "no"; then
+            warn "Dry-Run-Modus: WebApp-Abfrage übersprungen (Default: ja)."
             WEBAPP="yes"
+        elif [[ -t 0 ]]; then
+            if ask_yes_no "Soll die WebApp zusätzlich installiert werden?" "yes"; then
+                WEBAPP="yes"
+            else
+                WEBAPP="no"
+            fi
         else
-            WEBAPP="no"
+            # nicht-interaktiv: Default ist ja
+            WEBAPP="yes"
         fi
         ;;
     *) err "Ungültiger Wert für --webapp: $WEBAPP (erlaubt: yes|no|ask)" ;;
@@ -598,8 +605,25 @@ pct exec "$CTID" -- bash -c '
 '
 
 # =============================================================================
-# 3. Repo übertragen
+# 2b. Autologin für die Proxmox-Konsole einrichten (root ohne Passwort)
 # =============================================================================
+log "Richte Autologin (root) für die Proxmox-Konsole ein..."
+
+pct exec "$CTID" -- bash -c "
+    set -euo pipefail
+    mkdir -p /etc/systemd/system/console-getty.service.d
+    cat > /etc/systemd/system/console-getty.service.d/autologin.conf << 'AUTOLOGINEOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear %I \$TERM
+AUTOLOGINEOF
+    systemctl daemon-reload
+    systemctl restart console-getty.service 2>/dev/null || true
+"
+
+# =============================================================================
+# 3. Repo übertragen
+# ============================================================================
 log "Übertrage Repository..."
 
 CONTAINER_APP_DIR="/opt/paperless-nextcloud-connector"
