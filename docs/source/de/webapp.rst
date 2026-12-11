@@ -34,6 +34,10 @@ Funktionen
   - *Benutzer* können Connectoren nur für sich selbst anlegen und bearbeiten
 - **Eigene Einstellungen**: Jeder Benutzer legt seinen Nextcloud-Watch-Ordner
   und die Paperless-Tags selbst fest
+- **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt
+  per WebDAV geprüft, ob der Ordner existiert (grün = existiert, rot = existiert
+  nicht, gelb = Prüfung nicht möglich). Beim Speichern wird der Ordner erneut
+  serverseitig geprüft; ein nicht existierender Ordner wird abgelehnt
 - **Log-Einsicht**: Ringpuffer der Anwendungslogs mit Filter nach Level und
   Suchtext
 

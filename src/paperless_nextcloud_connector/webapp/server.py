@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -22,6 +23,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
 from .auth import (
     csrf_token,
     hash_password,
@@ -80,6 +82,9 @@ code { background: #f0f2f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
 .loglevel-INFO { color: #1a73e8; }
 .loglevel-WARNING { color: #b06000; }
 .loglevel-ERROR, .loglevel-CRITICAL { color: #c0392b; font-weight: 600; }
+.hint-ok { color: #1b5e20; font-weight: 600; font-size: 0.85rem; }
+.hint-err { color: #c0392b; font-weight: 600; font-size: 0.85rem; }
+.hint-warn { color: #b06000; font-size: 0.85rem; }
 """
 
 
@@ -111,6 +116,62 @@ def normalize_watch_folder(folder: str) -> str:
     if not folder:
         return '/'
     return folder if folder.startswith('/') else '/' + folder
+
+
+# JavaScript für die Live-Prüfung des Nextcloud-Ordners im Connector-Formular.
+# Als eigene Konstante (kein f-String), damit die JS-Klammern nicht escapt werden müssen.
+CONNECTOR_FORM_JS = """
+<script>
+(function () {
+  var form = document.querySelector('form[action^="/connectors"]');
+  if (!form) return;
+  var folder = document.getElementById('watch_folder');
+  var hint = document.getElementById('watch_folder_hint');
+  var fields = ['nextcloud_base_url', 'nextcloud_username', 'nextcloud_password'];
+  var timer = null;
+  function setHint(text, cls) {
+    hint.textContent = text;
+    hint.className = cls || '';
+  }
+  function check() {
+    var csrf = form.querySelector('input[name="csrf"]').value;
+    var body = new URLSearchParams({
+      csrf: csrf,
+      nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
+      nextcloud_username: document.getElementById('nextcloud_username').value,
+      nextcloud_password: document.getElementById('nextcloud_password').value,
+      watch_folder: folder.value
+    });
+    setHint('Prüfe Ordner in Nextcloud ...', 'muted');
+    fetch('/api/nextcloud/check-folder', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: body.toString()
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.status === 'ok' && d.exists) {
+        setHint('✓ Ordner existiert in Nextcloud', 'hint-ok');
+      } else if (d.status === 'not_found') {
+        setHint('✗ Ordner existiert nicht in Nextcloud', 'hint-err');
+      } else {
+        setHint('Prüfung nicht möglich: ' + d.message, 'hint-warn');
+      }
+    }).catch(function () {
+      setHint('Prüfung fehlgeschlagen (Server nicht erreichbar)', 'hint-warn');
+    });
+  }
+  function onInput() {
+    clearTimeout(timer);
+    timer = setTimeout(check, 700);
+  }
+  folder.addEventListener('input', onInput);
+  fields.forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('input', onInput);
+  });
+  check();
+})();
+</script>
+"""
 
 
 class RingBufferHandler(logging.Handler):
@@ -209,6 +270,7 @@ class WebApp:
             user_box = (f'<span class="user">{esc(user["username"])} '
                         f'({"Admin" if user["role"] == "admin" else "Benutzer"})</span>'
                         f'<form method="post" action="/logout" style="display:inline">'
+                        f'<input type="hidden" name="csrf" value="{esc(user.get("csrf", ""))}">'
                         f'<button class="small secondary" type="submit">Abmelden</button></form>')
         else:
             nav = ''
@@ -305,11 +367,13 @@ class WebApp:
 <label for="watch_folder">Zu \u00fcberwachender Ordner (relativ zum WebDAV-Root)</label>
 <input type="text" id="watch_folder" name="watch_folder" required
        placeholder="/Paperless-Uploads" value="{esc(c.get('watch_folder', '/'))}">
+<div><span id="watch_folder_hint" class="muted"></span></div>
 {hint}
 <button type="submit">Speichern</button>
 <a class="btn secondary" href="/">Abbrechen</a>
 </form>
-</div>"""
+</div>
+{CONNECTOR_FORM_JS}"""
 
     # ------------------------------------------------------------------
     # Request-Handling
@@ -347,6 +411,8 @@ class WebApp:
         session_token = jar[SESSION_COOKIE].value if SESSION_COOKIE in jar else ''
         user = self.db.get_session_user(session_token) if session_token else None
         user_dict = dict(user) if user else None
+        if user_dict is not None:
+            user_dict['csrf'] = csrf_token(self.secret, session_token)
 
         routes = [
             ('GET', r'^/login$', self.route_login_get, False),
@@ -358,6 +424,7 @@ class WebApp:
             ('GET', r'^/connectors/(\d+)/edit$', self.route_connector_edit_get, True),
             ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
             ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
+            ('POST', r'^/api/nextcloud/check-folder$', self.route_check_folder, True),
             ('GET', r'^/users$', self.route_users, True),
             ('GET', r'^/users/new$', self.route_user_new_get, True),
             ('POST', r'^/users/new$', self.route_user_new_post, True),
@@ -402,6 +469,15 @@ class WebApp:
         handler.end_headers()
         handler.wfile.write(data)
 
+    def send_json(self, handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        handler.send_response(status)
+        handler.send_header('Content-Type', 'application/json; charset=utf-8')
+        handler.send_header('Content-Length', str(len(data)))
+        handler.send_header('Cache-Control', 'no-store')
+        handler.end_headers()
+        handler.wfile.write(data)
+
     def redirect(self, handler: BaseHTTPRequestHandler, location: str,
                  extra_headers: list[tuple[str, str]] | None = None) -> None:
         handler.send_response(303)
@@ -413,6 +489,41 @@ class WebApp:
 
     def check_csrf(self, user_dict: dict, session_token: str, form: dict) -> bool:
         return verify_csrf(self.secret, session_token, form.get('csrf', ''))
+
+    def check_folder_exists(self, base_url: str, username: str, password: str,
+                            folder: str, timeout: int = 8) -> tuple[str, str]:
+        """Prüft per WebDAV, ob ein Ordner in Nextcloud existiert.
+
+        Args:
+            base_url: Nextcloud-Basis-URL.
+            username: Nextcloud-Benutzername.
+            password: App-Passwort.
+            folder: Zu prüfender Ordner (relativ zum WebDAV-Root).
+            timeout: HTTP-Timeout in Sekunden.
+
+        Returns:
+            Tuple aus Status und Nachricht. Status ist einer von:
+            ``'ok'`` (Ordner existiert), ``'not_found'`` (Ordner fehlt),
+            ``'auth_error'`` (Zugangsdaten falsch) oder ``'error'`` (nicht erreichbar).
+        """
+        folder = normalize_watch_folder(folder)
+        client = NextcloudClient(
+            base_url=base_url.rstrip('/'),
+            username=username,
+            password=password,
+            watch_folder=folder,
+            timeout=timeout,
+        )
+        try:
+            if client.folder_exists(folder):
+                return 'ok', f"Ordner '{folder}' existiert."
+            return 'not_found', f"Ordner '{folder}' existiert nicht in Nextcloud."
+        except NextcloudAuthError as e:
+            return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
+        except NextcloudError as e:
+            return 'error', f"Nextcloud nicht erreichbar: {e}"
+        finally:
+            pass
 
     def can_manage_connector(self, user_dict: dict, conn: dict) -> bool:
         """Admins d\u00fcrfen alle Connectoren verwalten, Benutzer nur eigene."""
@@ -533,6 +644,17 @@ class WebApp:
         else:
             owner_id = user['id']
         data, errors = self._connector_form_data(form)
+        if not errors:
+            # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
+            fstatus, fmessage = self.check_folder_exists(
+                data['nextcloud_base_url'], data['nextcloud_username'],
+                data['nextcloud_password'], data['watch_folder'])
+            if fstatus == 'not_found':
+                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+            elif fstatus == 'auth_error':
+                errors.append(fmessage)
+            elif fstatus == 'error':
+                logger.warning("Ordnerprüfung beim Anlegen fehlgeschlagen (speichere trotzdem): %s", fmessage)
         if errors:
             users = self.db.list_users() if user['role'] == 'admin' else None
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
@@ -592,6 +714,17 @@ class WebApp:
         if not data['nextcloud_password']:
             data['nextcloud_password'] = conn['nextcloud_password']
             errors = [e for e in errors if 'nextcloud_password' not in e]
+        if not errors:
+            # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
+            fstatus, fmessage = self.check_folder_exists(
+                data['nextcloud_base_url'], data['nextcloud_username'],
+                data['nextcloud_password'], data['watch_folder'])
+            if fstatus == 'not_found':
+                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+            elif fstatus == 'auth_error':
+                errors.append(fmessage)
+            elif fstatus == 'error':
+                logger.warning("Ordnerprüfung beim Speichern fehlgeschlagen (speichere trotzdem): %s", fmessage)
         if errors:
             merged = {**conn, **form}
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
@@ -624,6 +757,39 @@ class WebApp:
         self.db.delete_connector(conn['id'])
         logger.info("Connector '%s' (ID %s) von '%s' gel\u00f6scht.", conn['name'], conn['id'], user['username'])
         self.redirect(handler, '/?notice=' + esc('Connector gel\u00f6scht.'))
+
+    def route_check_folder(self, handler, user, token, query, form) -> None:
+        """AJAX-Endpunkt: prüft live, ob der eingegebene Nextcloud-Ordner existiert.
+
+        Antwortet mit JSON: ``{"status": "ok"|"not_found"|"auth_error"|"error",
+        "exists": bool, "message": str}``. Das Passwort wird nicht zurückgegeben.
+        """
+        if not self.check_csrf(user, token, form):
+            self.send_json(handler, 403, {'status': 'error', 'message': 'Ungültiges CSRF-Token.'})
+            return
+        base_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        username = (form.get('nextcloud_username') or '').strip()
+        password = form.get('nextcloud_password') or ''
+        folder = (form.get('watch_folder') or '').strip()
+        if not base_url or not username or not password or not folder:
+            self.send_json(handler, 200, {
+                'status': 'error', 'exists': False,
+                'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
+            })
+            return
+        if not re.match(r'^https?://', base_url):
+            self.send_json(handler, 200, {
+                'status': 'error', 'exists': False,
+                'message': 'Die Nextcloud-URL muss mit http:// oder https:// beginnen.',
+            })
+            return
+        status, message = self.check_folder_exists(base_url, username, password, folder)
+        logger.info("Live-Ordnerprüfung durch '%s': %s -> %s", user['username'], folder, status)
+        self.send_json(handler, 200, {
+            'status': status,
+            'exists': status == 'ok',
+            'message': message,
+        })
 
     # ------------------------------------------------------------------
     # Routen: Benutzerverwaltung (nur Admins)

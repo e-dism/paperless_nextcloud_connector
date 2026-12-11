@@ -277,6 +277,33 @@ class NextcloudClient:
         except Exception as e:
             raise NextcloudError(f"Fehler beim Verschieben in den Papierkorb von '{path}': {e}") from e
 
+    def folder_exists(self, path: str) -> bool:
+        """Pr\u00fcft, ob ein Ordner (Pfad relativ zum WebDAV-Root) in Nextcloud existiert.
+
+        Im Gegensatz zu :meth:`file_exists` wird der Pfad direkt gepr\u00fcft
+        und nicht auf ``watch_folder`` normiert \u2014 geeignet f\u00fcr die Live-Pr\u00fcfung
+        eines vom Benutzer eingegebenen Ordners.
+
+        Args:
+            path: Ordnerpfad relativ zum WebDAV-Root des Benutzers (z.B. ``/Paperless-Uploads``).
+
+        Returns:
+            ``True`` wenn der Ordner existiert, ``False`` wenn nicht.
+
+        Raises:
+            NextcloudAuthError: Bei 401/Unauthorized (falsche Zugangsdaten).
+            NextcloudError: Bei Verbindungsfehlern oder anderen Serverfehlern.
+        """
+        path = path if path.startswith('/') else '/' + path
+        try:
+            return bool(self._client.check(path))
+        except Exception as e:
+            if '401' in str(e) or 'Unauthorized' in str(e):
+                raise NextcloudAuthError(
+                    f"Authentifizierung bei Nextcloud fehlgeschlagen: {e}"
+                ) from e
+            raise NextcloudError(f"Fehler beim Pr\u00fcfen des Ordners '{path}': {e}") from e
+
     def file_exists(self, remote_path: str) -> bool:
         """Prüft, ob eine Datei in Nextcloud existiert.
 
