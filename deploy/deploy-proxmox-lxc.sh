@@ -15,7 +15,7 @@
 #   ./deploy-proxmox-lxc.sh --help
 #
 # Optionen:
-#   --ctid ID          Container-ID (Pflicht, z.B. 150)
+#   --ctid ID          Container-ID (Default: nächste freie ID auf dem Node)
 #   --repo-url URL     Git-Repo-URL (clone via HTTPS/SSH)
 #   --repo-path PATH   Lokaler Pfad zum Repo (copy, z.B. NFS-Mount)
 #   --hostname NAME    Hostname des Containers (Standard: paperless-connector)
@@ -123,6 +123,56 @@ ask_yes_no() {
             *) echo "Bitte mit j oder n antworten." ;;
         esac
     done
+}
+
+# Nächste freie Container-ID auf dem Proxmox-Node (ab 100)
+next_free_ctid() {
+    if [[ "$DRY_RUN" == true ]]; then
+        warn "Dry-Run-Modus: Nächste freie CTID geschätzt (100)."
+        echo "100"
+        return
+    fi
+    pct list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ { if ($1+0 > m) m=$1+0 } END { print (m < 100 ? 100 : m+1) }'
+}
+
+# Wert abfragen; Enter übernimmt den Default
+ask_value() {
+    local prompt="$1" var="$2" default="$3" v
+    read -r -p "$prompt [$default]: " v || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+    printf -v "$var" '%s' "${v:-$default}"
+}
+
+# Zeigt die Standard-Einstellungen an und fragt, ob sie übernommen werden sollen
+interactive_config() {
+    log "=== Standard-Einstellungen ==="
+    log "Container-ID:  $CTID (nächste freie ID auf diesem Node)"
+    log "Hostname:      $HOSTNAME"
+    log "Template:      $OS_TEMPLATE"
+    log "Storage:       $STORAGE"
+    log "IP:            $IP_CONFIG"
+    log "Gateway:       $GATEWAY"
+    log "CPU/Memory:    $CORES Cores / ${MEMORY}MB"
+    log "Disk:          ${DISK_SIZE}GB"
+    log "Unprivileged:  $UNPRIVILEGED"
+    [[ -n "$REPO_URL"  ]] && log "Repo-URL:      $REPO_URL"
+    [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
+    log "==============================="
+    if ask_yes_no "Diese Standard-Einstellungen verwenden?" "yes"; then
+        return
+    fi
+    log "Einstellungen anpassen (Enter übernimmt jeweils den vorgeschlagenen Wert):"
+    ask_value "Container-ID"        CTID         "$CTID"
+    ask_value "Hostname"            HOSTNAME     "$HOSTNAME"
+    ask_value "IP (ADDR/CIDR|dhcp)" IP_CONFIG    "$IP_CONFIG"
+    ask_value "Gateway"             GATEWAY      "$GATEWAY"
+    ask_value "Storage"             STORAGE      "$STORAGE"
+    ask_value "CPU-Kerne"           CORES        "$CORES"
+    ask_value "RAM in MB"           MEMORY       "$MEMORY"
+    ask_value "Disk in GB"          DISK_SIZE    "$DISK_SIZE"
+    ask_value "Unprivileged (0|1)"  UNPRIVILEGED "$UNPRIVILEGED"
+    if [[ -z "$REPO_URL" && -z "$REPO_PATH" ]]; then
+        read -r -p "Git-Repo-URL (clone via HTTPS/SSH): " REPO_URL || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
+    fi
 }
 
 # Admin-Zugang für die WebApp abfragen (falls nicht per Option vorgegeben)
@@ -235,12 +285,23 @@ done
 require_root
 require_pve
 
-[[ -n "$CTID" ]] || err "--ctid ist Pflicht (z.B. --ctid 150)"
+find_template
+
+# Container-ID: ohne --ctid die nächste freie ID auf dem Node vorschlagen
+if [[ -z "$CTID" ]]; then
+    CTID="$(next_free_ctid)"
+    log "Keine --ctid angegeben — Vorschlag (nächste freie ID): $CTID"
+fi
+
+# Interaktiv: Standard-Einstellungen anzeigen und fragen, ob sie übernommen werden
+if [[ -t 0 && "$DRY_RUN" == false ]]; then
+    interactive_config
+fi
+
 [[ -n "$REPO_URL" || -n "$REPO_PATH" ]] || err "Entweder --repo-url oder --repo-path angeben."
 [[ -z "$REPO_URL" || -z "$REPO_PATH" ]] || err "Nicht beide angeben: --repo-url ODER --repo-path."
 
 check_ctid_free
-find_template
 
 # =============================================================================
 # WebApp-Abfrage (interaktiv, falls nicht per Option vorgegeben)
