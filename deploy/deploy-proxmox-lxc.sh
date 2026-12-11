@@ -624,14 +624,28 @@ else
 
     pct exec "$CTID" -- bash -c "
         set -euo pipefail
-        mkdir -p /etc/systemd/system/console-getty.service.d
-        cat > /etc/systemd/system/console-getty.service.d/autologin.conf << 'AUTOLOGINEOF'
+        # Drop-in fuer alle Konsolen-getty-Einheiten. Wichtig: die Proxmox-WebUI
+        # hängt am Container-pts (container-getty@N) — dafür das Template
+        # container-getty@.service überschreiben.
+        for unit in console-getty.service getty@tty1.service container-getty@tty1.service container-getty@.service; do
+            d=\"/etc/systemd/system/\$unit.d\"
+            mkdir -p \"\$d\"
+            cat > \"\$d/autologin.conf\" << 'AUTOLOGINEOF'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I \$TERM
 AUTOLOGINEOF
+        done
         systemctl daemon-reload
-        systemctl restart console-getty.service 2>/dev/null || true
+        for unit in console-getty.service getty@tty1.service container-getty@tty1.service; do
+            systemctl restart \"\$unit\" 2>/dev/null || true
+        done
+        systemctl restart 'container-getty@*.service' 2>/dev/null || true
+        if systemctl cat console-getty.service container-getty@1.service 2>/dev/null | grep -q -- '--autologin'; then
+            echo 'Autologin aktiv (console-getty.service / container-getty@*.service).'
+        else
+            echo 'WARN: Autologin-Drop-in nicht wirksam — bitte systemctl cat console-getty.service im Container pruefen.'
+        fi
     "
 fi
 
