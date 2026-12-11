@@ -127,6 +127,21 @@ ask_yes_no() {
     done
 }
 
+# Aktive Storages mit rootfs-Content auflisten (für Erkennung und Auswahl)
+list_rootfs_storages() {
+    if [[ "$DRY_RUN" == true ]]; then
+        echo "local-lvm"
+        return
+    fi
+    local s
+    s=$(pvesm status --content rootfs 2>/dev/null | awk '$3=="active" {print $1}' || true)
+    if [[ -z "$s" ]]; then
+        # Fallback: alle aktiven Storages
+        s=$(pvesm status 2>/dev/null | awk '$3=="active" {print $1}' || true)
+    fi
+    echo "$s"
+}
+
 # Default-Storage ermitteln: aktives Storage, das rootfs-Content unterstützt;
 # local-lvm wird bevorzugt, falls vorhanden
 default_storage() {
@@ -136,11 +151,7 @@ default_storage() {
         return
     fi
     local storages
-    storages=$(pvesm status --content rootfs 2>/dev/null | awk '$3=="active" {print $1}' || true)
-    if [[ -z "$storages" ]]; then
-        # Fallback: erstes aktives Storage überhaupt
-        storages=$(pvesm status 2>/dev/null | awk '$3=="active" {print $1}' || true)
-    fi
+    storages=$(list_rootfs_storages)
     if [[ -z "$storages" ]]; then
         err "Kein aktives Storage gefunden (pvesm status). Bitte --storage angeben."
     fi
@@ -192,7 +203,9 @@ interactive_config() {
     ask_value "Hostname"            HOSTNAME     "$HOSTNAME"
     ask_value "IP (ADDR/CIDR|dhcp)" IP_CONFIG    "$IP_CONFIG"
     ask_value "Gateway"             GATEWAY      "$GATEWAY"
-    ask_value "Storage"             STORAGE      "$STORAGE"
+    local avail_storages
+    avail_storages=$(list_rootfs_storages | paste -sd', ' -)
+    ask_value "Storage (verfügbar: ${avail_storages:-unbekannt})" STORAGE "$STORAGE"
     ask_value "CPU-Kerne"           CORES        "$CORES"
     ask_value "RAM in MB"           MEMORY       "$MEMORY"
     ask_value "Disk in GB"          DISK_SIZE    "$DISK_SIZE"
