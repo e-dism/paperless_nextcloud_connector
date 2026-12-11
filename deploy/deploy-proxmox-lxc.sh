@@ -582,6 +582,7 @@ log "Installiere Basis-Pakete (Python, uv, git, systemd)..."
 pct exec "$CTID" -- bash -c '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
+    export LC_ALL=C
     apt-get update -qq
     apt-get install -y -qq python3 python3-venv curl git systemd systemd-sysv
 
@@ -593,7 +594,7 @@ pct exec "$CTID" -- bash -c '
 
     # Python 3.12+ sicherstellen (Debian 12 hat 3.11, wir brauchen 3.12)
     # uv lädt automatisch die benötigte Python-Version herunter
-    echo "uv installiert: $(uv --version 2>/dev/null || echo 'PATH fehlt')"
+    echo "uv installiert: $(uv --version 2>/dev/null || echo unbekannt)"
 '
 
 # =============================================================================
