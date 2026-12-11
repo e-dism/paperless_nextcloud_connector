@@ -757,7 +757,7 @@ StandardError=journal
 # Sicherheit
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=true
+ProtectHome=read-only
 ReadWritePaths=$CONTAINER_APP_DIR
 PrivateTmp=true
 
@@ -804,7 +804,7 @@ StandardError=journal
 # Sicherheit
 NoNewPrivileges=true
 ProtectSystem=strict
-ProtectHome=true
+ProtectHome=read-only
 ReadWritePaths=$CONTAINER_APP_DIR
 PrivateTmp=true
 
@@ -833,7 +833,19 @@ log "Hostname:      $HOSTNAME"
 log "App-Verzeichnis: $CONTAINER_APP_DIR"
 log ""
 if [[ "$WEBAPP" == "yes" ]]; then
-    log "WebApp:        http://<Container-IP>:8080 (Admin: $ADMIN_USER)"
+    if [[ "$DRY_RUN" == false ]]; then
+        # Tatsächliche Container-IP ermitteln und Service-Status prüfen
+        CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}' || true)"
+        if pct exec "$CTID" -- systemctl is-active --quiet paperless-connector-webapp.service 2>/dev/null; then
+            log "WebApp:        http://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER) — Service aktiv"
+        else
+            warn "WebApp-Service läuft NICHT! Logs: pct exec $CTID -- journalctl -u paperless-connector-webapp -n 50"
+            log "WebApp:        http://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER)"
+        fi
+        log "               (erreichbar über die Container-IP, nicht die Proxmox-Host-IP)"
+    else
+        log "WebApp:        http://<Container-IP>:8080 (Admin: $ADMIN_USER)"
+    fi
     log ""
 fi
 log "Sync-Service und WebApp sind aktiviert und starten automatisch mit dem Container (onboot=1)."

@@ -135,6 +135,8 @@ systemctl restart paperless-connector
 
 # WebApp (if installed) reachable at:
 # http://<container-IP>:8080  (admin from PNC_ADMIN_USERNAME in the .env)
+# The script prints the actual container IP and the webapp URL at the end —
+# the web app is reachable via the CONTAINER IP, not the Proxmox host IP.
 # WebApp service status / logs:
 systemctl status paperless-connector-webapp
 journalctl -u paperless-connector-webapp -f

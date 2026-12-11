@@ -78,6 +78,8 @@ sudo ./deploy-proxmox-lxc.sh \
 5. **Python-Umgebung** — `uv sync --no-dev` (lädt Python 3.12 automatisch)
 6. **systemd-Services** — `paperless-connector.service` (Sync/Watch) erstellen, aktivieren, starten;
    bei WebApp zusätzlich `paperless-connector-webapp.service` (Port 8080, Admin-Zugang aus der `.env`).
+   Erreichbar über die **Container-IP** (nicht die Proxmox-Host-IP) — das Script gibt
+   am Ende die echte IP und URL aus und prüft, ob der WebApp-Service aktiv ist.
    Beide Services sind `enabled` und starten daher **automatisch beim Boot des Containers** (`--onboot 1`).
 
 ## Interaktive Abfragen
