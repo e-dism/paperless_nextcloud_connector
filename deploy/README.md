@@ -197,4 +197,4 @@ is used. If no Debian image is downloaded at all, the script offers to download 
 | `Container ID already in use` | The ID may be used by a VM (shared ID pool) — choose a different ID (`--ctid 152`) |
 | `git clone failed` | Set up an SSH key or use HTTPS with credentials |
 | Service does not start | Check `journalctl -u paperless-connector -n 50` |
-| `.env` not copied | Pass `--env ./.env`; the file must exist |
+| `.env` not copied | Pass `--env ./.env`; the file must exist. With the web app enabled, `.env`/`config.yaml` are created from `.env.example`/`config.example.yaml` if missing |

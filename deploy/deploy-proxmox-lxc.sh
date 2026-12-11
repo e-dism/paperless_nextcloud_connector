@@ -662,14 +662,18 @@ if [[ "$WEBAPP" == "yes" ]]; then
     } > "$ENV_SNIPPET"
     pct_run push "$CTID" "$ENV_SNIPPET" /tmp/pnc-webapp.env
     rm -f "$ENV_SNIPPET"
-    pct_exec "$CTID" -- bash -c "
+    pct_exec "$CTID" bash -c "
         set -euo pipefail
-        sed -i '/^PNC_ADMIN_USERNAME=/d; /^PNC_ADMIN_PASSWORD=/d' '$CONTAINER_APP_DIR/.env' 2>/dev/null || true
-        cat /tmp/pnc-webapp.env >> '$CONTAINER_APP_DIR/.env'
+        cd '$CONTAINER_APP_DIR'
+        # Config-Dateien anlegen, falls nicht vorhanden (aus den Beispielen)
+        [[ -f .env ]] || cp .env.example .env
+        [[ -f config.yaml ]] || cp config.example.yaml config.yaml
+        sed -i '/^PNC_ADMIN_USERNAME=/d; /^PNC_ADMIN_PASSWORD=/d' .env 2>/dev/null || true
+        cat /tmp/pnc-webapp.env >> .env
         rm -f /tmp/pnc-webapp.env
-        chmod 600 '$CONTAINER_APP_DIR/.env'
+        chmod 600 .env
     "
-    log "PNC_ADMIN_USERNAME/PNC_ADMIN_PASSWORD in .env eingetragen."
+    log "Config-Dateien (.env/config.yaml) angelegt bzw. aktualisiert; PNC_ADMIN_USERNAME/PNC_ADMIN_PASSWORD in .env eingetragen."
 fi
 
 # =============================================================================

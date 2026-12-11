@@ -174,4 +174,4 @@ Default verwendet.
 | `Container-ID bereits vergeben` | Die ID kann von einer VM belegt sein (gemeinsamer ID-Pool) — andere ID wählen (`--ctid 152`) |
 | `git clone fehlgeschlagen` | SSH-Key hinterlegen oder HTTPS mit Credentials |
 | Service startet nicht | `journalctl -u paperless-connector -n 50` prüfen |
-| `.env` nicht kopiert | `--env ./.env` angeben, Datei muss existieren |
+| `.env` nicht kopiert | `--env ./.env` angeben, Datei muss existieren. Ist die WebApp aktiviert, werden `.env`/`config.yaml` bei Bedarf aus `.env.example`/`config.example.yaml` angelegt |
