@@ -58,7 +58,7 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--env FILE` | Pfad zur `.env` | — |
 | `--unprivileged 0\|1` | Unprivileged Container | `1` |
 | `--start` | Container nach Einrichtung starten | (immer gestartet) |
-| `--webapp yes\|no\|ask` | WebApp zusätzlich installieren | interaktiv nachfragen |
+| `--webapp yes\|no\|ask` | WebApp zusätzlich installieren | `yes` (`--webapp no` deaktiviert) |
 | `--admin-user NAME` | Admin-Benutzername der WebApp | interaktiv nachfragen |
 | `--admin-password P` | Admin-Passwort der WebApp | interaktiv, verdeckt nachfragen |
 | `--help` | Hilfe anzeigen | — |
