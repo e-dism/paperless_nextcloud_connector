@@ -22,7 +22,8 @@
 #   --hostname NAME    Hostname des Containers (Standard: paperless-connector)
 #   --ip ADDR/CIDR     Statische IP (z.B. 192.168.0.150/24, Default: DHCP)
 #   --gateway IP       Gateway (bei statischer IP, Default: 192.168.0.1)
-#   --storage NAME     Proxmox Storage für RootFS (Default: local-lvm)
+#   --storage NAME     Proxmox Storage für RootFS
+#                      (Default: aktives Storage mit rootfs-Content, local-lvm bevorzugt)
 #   --cores N          Anzahl CPU-Kerne (Default: 1)
 #   --memory MB        RAM in MB (Default: 512)
 #   --disk GB          RootFS-Größe in GB (Default: 2)
@@ -57,7 +58,7 @@ REPO_PATH=""
 HOSTNAME="paperless-connector"
 IP_CONFIG="dhcp"
 GATEWAY="192.168.0.1"
-STORAGE="local-lvm"
+STORAGE=""
 TEMPLATE="debian-12-standard"
 CORES=1
 MEMORY=512
@@ -124,6 +125,30 @@ ask_yes_no() {
             *) echo "Bitte mit j oder n antworten." ;;
         esac
     done
+}
+
+# Default-Storage ermitteln: aktives Storage, das rootfs-Content unterstützt;
+# local-lvm wird bevorzugt, falls vorhanden
+default_storage() {
+    if [[ "$DRY_RUN" == true ]]; then
+        warn "Dry-Run-Modus: Storage 'local-lvm' angenommen."
+        echo "local-lvm"
+        return
+    fi
+    local storages
+    storages=$(pvesm status --content rootfs 2>/dev/null | awk '$3=="active" {print $1}' || true)
+    if [[ -z "$storages" ]]; then
+        # Fallback: erstes aktives Storage überhaupt
+        storages=$(pvesm status 2>/dev/null | awk '$3=="active" {print $1}' || true)
+    fi
+    if [[ -z "$storages" ]]; then
+        err "Kein aktives Storage gefunden (pvesm status). Bitte --storage angeben."
+    fi
+    if grep -qx "local-lvm" <<<"$storages"; then
+        echo "local-lvm"
+    else
+        head -1 <<<"$storages"
+    fi
 }
 
 # Nächste freie ID auf dem Proxmox-Node (ab 100); VMs und Container teilen
@@ -289,6 +314,12 @@ done
 # =============================================================================
 require_root
 require_pve
+
+# Storage: ohne --storage ein geeignetes aktives Storage automatisch ermitteln
+if [[ -z "$STORAGE" ]]; then
+    STORAGE="$(default_storage)"
+    log "Kein --storage angegeben — ermitteltes Storage: $STORAGE"
+fi
 
 find_template
 
