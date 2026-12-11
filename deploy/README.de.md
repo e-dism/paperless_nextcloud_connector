@@ -1,0 +1,111 @@
+# Deployment auf Proxmox VE (LXC)
+
+> English: [README.md](README.md)
+
+Das Script `deploy-proxmox-lxc.sh` erstellt einen Debian-LXC-Container in
+Proxmox VE, richtet den paperless-nextcloud-connector ein und installiert
+einen systemd-Service.
+
+## Voraussetzungen
+
+- Ausführung auf dem **Proxmox VE Host** als **root**
+- Debian-Template vorhanden:
+  ```bash
+  pveam update
+  pveam download local debian-12-standard
+  ```
+- Git-Repo erreichbar (HTTPS/SSH) oder lokaler Pfad (z.B. NFS-Mount)
+
+## Schnellstart
+
+```bash
+# Von einem Git-Repo klonen
+sudo ./deploy-proxmox-lxc.sh \
+  --ctid 150 \
+  --repo-url https://github.com/e-dism/paperless_nextcloud_connector.git \
+  --hostname paperless-connector \
+  --ip 192.168.0.150/24 \
+  --gateway 192.168.0.1 \
+  --config ./config.yaml \
+  --env ./.env
+
+# Von einem lokalen Pfad kopieren (z.B. NFS-Share)
+sudo ./deploy-proxmox-lxc.sh \
+  --ctid 150 \
+  --repo-path /mnt/pve/shared/paperless-nextcloud-connector \
+  --hostname paperless-connector \
+  --ip 192.168.0.150/24 \
+  --gateway 192.168.0.1 \
+  --config ./config.yaml \
+  --env ./.env
+```
+
+## Optionen
+
+| Option | Beschreibung | Default |
+|--------|-------------|---------|
+| `--ctid ID` | Container-ID (Pflicht) | — |
+| `--repo-url URL` | Git-Repo-URL (clone) | — |
+| `--repo-path PATH` | Lokaler Pfad (copy via tar) | — |
+| `--hostname NAME` | Hostname des Containers | `paperless-connector` |
+| `--ip ADDR/CIDR` | Statische IP oder `dhcp` | `dhcp` |
+| `--gateway IP` | Gateway-Adresse | `192.168.0.1` |
+| `--storage NAME` | Proxmox Storage für RootFS | `local-lvm` |
+| `--cores N` | Anzahl CPU-Kerne | `1` |
+| `--memory MB` | RAM in Megabyte | `512` |
+| `--disk GB` | RootFS-Größe in GB | `8` |
+| `--config FILE` | Pfad zur `config.yaml` | — |
+| `--env FILE` | Pfad zur `.env` | — |
+| `--unprivileged 0\|1` | Unprivileged Container | `1` |
+| `--start` | Container nach Einrichtung starten | (immer gestartet) |
+| `--help` | Hilfe anzeigen | — |
+
+## Was das Script macht
+
+1. **Container erstellen** — Debian 12 LXC mit `pct create`
+2. **Basis-Pakete installieren** — Python 3, curl, git, systemd, uv
+3. **Repo übertragen** — `git clone` (URL) oder `tar` (lokaler Pfad)
+4. **Konfiguration kopieren** — `.env` und `config.yaml` in den Container
+5. **Python-Umgebung** — `uv sync --no-dev` (lädt Python 3.12 automatisch)
+6. **systemd-Service** — `paperless-connector.service` erstellen, aktivieren, starten
+
+## Nach der Installation
+
+```bash
+# In den Container wechseln
+pct enter 150
+
+# Service-Status prüfen
+systemctl status paperless-connector
+
+# Logs anzeigen (live)
+journalctl -u paperless-connector -f
+
+# Service neu starten
+systemctl restart paperless-connector
+```
+
+## Systemd-Service
+
+Der Service läuft als `paperless-connector.service`:
+
+```ini
+[Service]
+Type=simple
+WorkingDirectory=/opt/paperless-nextcloud-connector
+EnvironmentFile=/opt/paperless-nextcloud-connector/.env
+ExecStart=/opt/paperless-nextcloud-connector/.venv/bin/paperless-nextcloud-connector watch --config /opt/paperless-nextcloud-connector/config.yaml
+Restart=always
+RestartSec=10
+```
+
+## Troubleshooting
+
+| Problem | Lösung |
+|---------|--------|
+| `pct: command not found` | Script auf dem Proxmox-Host ausführen, nicht im Container |
+| `Kein Debian-Template gefunden` | `pveam update && pveam download local debian-12-standard` |
+| `Container-ID bereits vergeben` | Andere ID wählen (`--ctid 151`) |
+| `git clone fehlgeschlagen` | SSH-Key hinterlegen oder HTTPS mit Credentials |
+| Service startet nicht | `journalctl -u paperless-connector -n 50` prüfen |
+| `.env` nicht kopiert | `--env ./.env` angeben, Datei muss existieren |

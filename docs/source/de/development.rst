@@ -8,17 +8,20 @@ Projektstruktur
 .. code-block:: text
 
    paperless_nextcloud_connector/
-   ├── docs/                                   # Sphinx-Dokumentation
-   │   ├── source/
-   │   │   ├── conf.py                         # Sphinx-Konfiguration
-   │   │   ├── index.rst                       # Hauptseite
-   │   │   ├── installation.rst                # Installationsanleitung
-   │   │   ├── usage.rst                       # Bedienungsanleitung
-   │   │   ├── configuration.rst               # Konfigurationsreferenz
-   │   │   ├── api.rst                         # API-Referenz (autodoc)
-   │   │   ├── development.rst                 # Entwickler-Dokumentation
-   │   │   └── _static/custom.css              # Benutzerdefiniertes CSS
-   │   └── Makefile                            # Build-Helfer
+   ├── docs/                                   # Sphinx-Dokumentation (zweisprachig: en/ + de/)
+   │   ├── Makefile                            # Build-Helfer
+   │   └── source/
+   │       ├── conf.py                         # Sphinx-Konfiguration
+   │       ├── index.rst                       # Landing-Page (Sprachauswahl)
+   │       ├── en/                             # Englische Dokumentation
+   │       │   ├── index.rst                   # Hauptseite
+   │       │   ├── installation.rst            # Installationsanleitung
+   │       │   ├── usage.rst                   # Bedienungsanleitung
+   │       │   ├── webapp.rst                  # WebApp-Dokumentation
+   │       │   ├── configuration.rst           # Konfigurationsreferenz
+   │       │   ├── api.rst                     # API-Referenz (autodoc)
+   │       │   └── development.rst             # Entwickler-Dokumentation
+   │       └── de/                             # Deutsche Dokumentation (gleiche Struktur)
    ├── src/
    │   └── paperless_nextcloud_connector/
    │       ├── __init__.py                     # Hauptmodul, Exports, main()
@@ -126,6 +129,8 @@ Code-Konventionen
 * **Formatierung**: ruff (Black-kompatibel)
 * **Import-Reihenfolge**: isort-kompatibel via ruff
 * **Python-Version**: 3.12+ (nutzt moderne Type-Hint-Syntax wie ``str | None``)
+* **Dokumentation**: zweisprachig — jede Änderung an der Doku muss sowohl in
+  ``docs/source/de/`` als auch in ``docs/source/en/`` erfolgen
 
 Beispiel für einen Docstring
 ============================
@@ -166,7 +171,7 @@ Die API-Dokumentation wird automatisch aus den Docstrings generiert.
 Wenn du neue Module oder Funktionen hinzufügst:
 
 1. Vergiss nicht, aussagekräftige Docstrings zu schreiben
-2. Füge neue Module in ``docs/source/api.rst`` hinzu:
+2. Füge neue Module in ``docs/source/de/api.rst`` und ``docs/source/en/api.rst`` hinzu:
 
    .. code-block:: rst
 

@@ -1,100 +1,104 @@
 # paperless-nextcloud-connector
 
-Ein Python-Tool zur automatischen Synchronisation von Dokumenten von **Nextcloud** zu **Paperless-ngx**.
+A Python tool for automatically synchronising documents from **Nextcloud** to **Paperless-ngx**.
 
-## Funktionsweise
+> Deutsch: [README.de.md](README.de.md) — the documentation is maintained in English and German.
 
-1. **Überwachung** eines konfigurierbaren Nextcloud-Ordners (via WebDAV)
-2. **Erkennung** neuer Dateien im Ordner
-3. **Herunterladen** der neuen Dateien aus Nextcloud
-4. **Hochladen** der Dateien zu Paperless-ngx (inkl. OCR-Verarbeitung)
-5. **Löschen** der Dateien aus Nextcloud nach erfolgreichem Upload
+## How it works
 
-## Schnellstart
+1. **Monitoring** a configurable Nextcloud folder (via WebDAV)
+2. **Detecting** new files in the folder
+3. **Downloading** the new files from Nextcloud
+4. **Uploading** the files to Paperless-ngx (incl. OCR processing)
+5. **Deleting** the files from Nextcloud after a successful upload
+
+## Quickstart
 
 ```bash
-# Projekt einrichten
+# Set up the project
 uv sync
 
-# Beispiel-Konfiguration erstellen und anpassen
+# Create and adjust the sample configuration
 paperless-nextcloud-connector init-config
 cp config.example.yaml config.yaml
 nano config.yaml
 
-# Umgebungsvariablen setzen (empfohlen)
-export PAPERLESS_TOKEN="dein-paperless-api-token"
-export NEXTCLOUD_PASSWORD="dein-nextcloud-app-passwort"
+# Set environment variables (recommended)
+export PAPERLESS_TOKEN="your-paperless-api-token"
+export NEXTCLOUD_PASSWORD="your-nextcloud-app-password"
 
-# Verbindung testen
+# Test the connection
 paperless-nextcloud-connector test
 
-# Überwachung starten
+# Start monitoring
 paperless-nextcloud-connector watch
 ```
 
-## Befehle
+## Commands
 
-| Befehl | Beschreibung |
-|--------|-------------|
-| `watch` | Kontinuierliche Überwachung des Nextcloud-Ordners |
-| `sync` | Einmalige Synchronisation durchführen |
-| `test` | Verbindungen zu Paperless und Nextcloud testen |
-| `serve` | WebApp mit Login starten (Benutzer, Connectoren, Logs) |
-| `init-config` | Beispiel-Konfigurationsdatei erstellen |
+| Command | Description |
+|---------|-------------|
+| `watch` | Continuously monitor the Nextcloud folder |
+| `sync` | Run a one-off synchronisation |
+| `test` | Test the connections to Paperless and Nextcloud |
+| `serve` | Start the web app with login (users, connectors, logs) |
+| `init-config` | Create a sample configuration file |
 
-## WebApp (Konfiguration & Administration)
+## WebApp (configuration & administration)
 
 ```bash
-# WebApp starten (bindet standardmäßig nur an 127.0.0.1:8080)
+# Start the web app (binds to 127.0.0.1:8080 by default)
 paperless-nextcloud-connector serve
 
-# Beim ersten Start wird ein Admin-Benutzer "admin" angelegt.
-# Passwort kommt aus PNC_ADMIN_PASSWORD oder wird generiert und einmalig ausgegeben:
-export PNC_ADMIN_PASSWORD="mein-admin-passwort"
+# On first start an admin user "admin" is created.
+# The password comes from PNC_ADMIN_PASSWORD or is generated and printed once:
+export PNC_ADMIN_PASSWORD="my-admin-password"
 ```
 
-Die WebApp bietet:
-- Login mit Admin- und Benutzerkonten (Admins legen Benutzer an, Benutzer nur Connectoren für sich selbst)
-- Anlegen der Nextcloud- und Paperless-Zugangsdaten pro Benutzer (Connectoren)
-- Festlegen des Nextcloud-Watch-Ordners und der Paperless-Tags durch den jeweiligen Benutzer
-- Einsicht in das Anwendungs-Logging mit Filter
+The web app offers:
+- Login with admin and user accounts (admins create users, users only create connectors for themselves)
+- Creating Nextcloud and Paperless credentials per user (connectors)
+- Setting the Nextcloud watch folder and the Paperless tags by each user
+- Insight into the application logging with filters
 
-Details siehe [WebApp-Dokumentation](docs/source/webapp.rst).
+Details: [WebApp documentation](docs/source/en/webapp.rst).
 
-## Konfiguration
+## Configuration
 
-Siehe [Konfigurationsdokumentation](docs/source/configuration.rst) für Details.
+See the [configuration documentation](docs/source/en/configuration.rst) for details.
 
-Wichtige Optionen in `config.yaml`:
+Important options in `config.yaml`:
 
 ```yaml
 nextcloud:
-  verify_ssl: false  # Bei selbstsignierten Zertifikaten im lokalen Netzwerk
+  verify_ssl: false  # For self-signed certificates on the local network
 ```
 
-## Dokumentation
+## Documentation
+
+The documentation is bilingual (English in `docs/source/en/`, German in `docs/source/de/`):
 
 ```bash
 cd docs
 make html
-# Öffne docs/build/html/index.html im Browser
+# Open docs/build/html/index.html in a browser
 ```
 
-Vollständige Dokumentation: [docs/](docs/)
+Full documentation: [docs/](docs/)
 
-## Entwicklung
+## Development
 
 ```bash
-# Abhängigkeiten installieren
+# Install dependencies
 uv sync
 
-# Entwicklungsumgebung aktivieren
+# Activate the development environment
 source .venv/bin/activate
 
-# Dokumentation bauen
+# Build the documentation
 cd docs && make html
 ```
 
-## Lizenz
+## License
 
 MIT

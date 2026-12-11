@@ -1,51 +1,54 @@
 """
-Sphinx-Konfiguration für paperless-nextcloud-connector.
+Sphinx configuration for paperless-nextcloud-connector.
 
-Diese Datei konfiguriert den Sphinx-Dokumentations-Builder.
-Sie wird von `sphinx-build` und den IDE-Integrationen gelesen.
+This file configures the Sphinx documentation builder.
+It is read by `sphinx-build` and IDE integrations.
+
+The documentation is maintained bilingually: English in ``en/`` and
+German in ``de/``, with a shared landing page in ``index.rst``.
 """
 
 import os
 import sys
 from datetime import datetime
 
-# -- Pfad-Konfiguration ------------------------------------------------------
-# Füge das src-Verzeichnis zum Python-Pfad hinzu, damit autodoc die Module findet
+# -- Path configuration ------------------------------------------------------
+# Add the src directory to the Python path so autodoc can find the modules
 sys.path.insert(0, os.path.abspath('../../src'))
 
-# -- Projekt-Informationen ----------------------------------------------------
+# -- Project information -----------------------------------------------------
 project = 'paperless-nextcloud-connector'
 copyright = f'{datetime.now().year}, Paperless-Nextcloud-Connector Contributors'
 author = 'Paperless-Nextcloud-Connector Contributors'
 
-# Die volle Version, inklusive Alpha/Beta/Release-Candidate-Tags
+# The full version, including alpha/beta/release-candidate tags
 release = '0.1.0'
-# Die kurze X.Y-Version
+# The short X.Y version
 version = '.'.join(release.split('.')[:2])
 
-# -- Allgemeine Konfiguration -------------------------------------------------
+# -- General configuration ---------------------------------------------------
 extensions = [
-    'sphinx.ext.autodoc',           # Automatische Dokumentation aus Docstrings
-    'sphinx.ext.autosummary',       # Zusammenfassungen automatisch generieren
-    'sphinx.ext.napoleon',          # Unterstützung für Google/NumPy-Docstring-Stil
-    'sphinx.ext.viewcode',          # Links zum Quellcode
-    'sphinx.ext.intersphinx',       # Links zu anderen Sphinx-Dokumentationen
-    'sphinx.ext.todo',              # TODO-Notizen im Code
-    'sphinx.ext.coverage',          # Dokumentations-Abdeckung
-    'sphinx_autodoc_typehints',     # Type Hints in der Dokumentation anzeigen
-    'myst_parser',                  # Markdown-Unterstützung
+    'sphinx.ext.autodoc',           # Automatic documentation from docstrings
+    'sphinx.ext.autosummary',       # Automatically generate summaries
+    'sphinx.ext.napoleon',          # Support for Google/NumPy docstring style
+    'sphinx.ext.viewcode',          # Links to the source code
+    'sphinx.ext.intersphinx',       # Links to other Sphinx documentations
+    'sphinx.ext.todo',              # TODO notes in the code
+    'sphinx.ext.coverage',          # Documentation coverage
+    'sphinx_autodoc_typehints',     # Show type hints in the documentation
+    'myst_parser',                  # Markdown support
 ]
 
-# Vorlagen-Pfade
+# Template paths
 templates_path = ['_templates']
 
-# Ausschlussmuster für die Quelldateien
+# Exclude patterns for the source files
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
 
-# Die Hauptsprache der Dokumentation
-language = 'de'
+# The primary language of the documentation (English; German lives in de/)
+language = 'en'
 
-# -- Optionen für HTML-Ausgabe ------------------------------------------------
+# -- Options for HTML output -------------------------------------------------
 html_theme = 'sphinx_rtd_theme'
 html_theme_options = {
     'navigation_depth': 4,
@@ -59,7 +62,7 @@ html_css_files = [
     'custom.css',
 ]
 
-# -- Optionen für autodoc ------------------------------------------------------
+# -- Options for autodoc -------------------------------------------------------
 autodoc_default_options = {
     'members': True,
     'member-order': 'bysource',
@@ -71,17 +74,17 @@ autodoc_default_options = {
 autodoc_typehints = 'description'
 autodoc_typehints_description_target = 'documented'
 
-# -- Optionen für intersphinx --------------------------------------------------
+# -- Options for intersphinx ----------------------------------------------------
 intersphinx_mapping = {
     'python': ('https://docs.python.org/3', None),
     'requests': ('https://requests.readthedocs.io/en/stable/', None),
 }
 
-# -- Optionen für myst-parser -------------------------------------------------
+# -- Options for myst-parser ----------------------------------------------------
 myst_enable_extensions = [
     'colon_fence',
     'deflist',
 ]
 
-# -- Optionen für todo ---------------------------------------------------------
+# -- Options for todo -----------------------------------------------------------
 todo_include_todos = True
