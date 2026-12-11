@@ -16,14 +16,21 @@ import html
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
+import tempfile
+import threading
 from collections import deque
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+import yaml
+
+from ..config import AppConfig, NextcloudConfig, PaperlessConfig, SyncConfig
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
+from ..sync import SyncManager
 from .auth import (
     csrf_token,
     hash_password,
@@ -211,11 +218,13 @@ class WebApp:
     """
 
     def __init__(self, db_path: str, secret: bytes | None = None,
-                 allowed_ips: list[str] | None = None) -> None:
+                 allowed_ips: list[str] | None = None,
+                 config_path: str = 'config.yaml') -> None:
         self.db = Database(db_path)
         self.secret = secret if secret is not None else secrets.token_bytes(32)
         self.log_buffer = RingBufferHandler()
         self.allowed_ips = list(allowed_ips or [])
+        self.config_path = config_path
         # Einträge als Netzwerke parsen (CIDR oder einzelne IP); ungültige Einträge als Klartext merken
         self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._allowed_raw: list[str] = []
@@ -264,7 +273,9 @@ class WebApp:
             nav = (
                 '<a href="/">Dashboard</a>'
                 '<a href="/connectors/new">Connector anlegen</a>'
+                '<a href="/syncs">Sync-Verlauf</a>'
                 + ('<a href="/users">Benutzer</a>' if user['role'] == 'admin' else '')
+                + ('<a href="/config">Konfiguration</a>' if user['role'] == 'admin' else '')
                 + '<a href="/logs">Logs</a>'
             )
             user_box = (f'<span class="user">{esc(user["username"])} '
@@ -425,6 +436,10 @@ class WebApp:
             ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
             ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
             ('POST', r'^/api/nextcloud/check-folder$', self.route_check_folder, True),
+            ('GET', r'^/syncs$', self.route_syncs, True),
+            ('POST', r'^/connectors/(\d+)/sync$', self.route_connector_sync, True),
+            ('GET', r'^/config$', self.route_config_get, True),
+            ('POST', r'^/config$', self.route_config_post, True),
             ('GET', r'^/users$', self.route_users, True),
             ('GET', r'^/users/new$', self.route_user_new_get, True),
             ('POST', r'^/users/new$', self.route_user_new_post, True),
@@ -582,6 +597,9 @@ class WebApp:
                 f'<td><code>{esc(c["watch_folder"])}</code></td>'
                 f'<td>{esc(tags)}</td>'
                 f'<td><a class="btn small" href="/connectors/{c["id"]}/edit">Bearbeiten</a> '
+                f'<form method="post" action="/connectors/{c["id"]}/sync" style="display:inline">'
+                f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
+                f'<button class="small" type="submit">Sync starten</button></form> '
                 f'<form method="post" action="/connectors/{c["id"]}/delete" style="display:inline">'
                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
                 f'<button class="small danger" type="submit">L\u00f6schen</button></form></td>'
@@ -970,6 +988,219 @@ class WebApp:
 <div style="background:#fff;border:1px solid #e4e6eb;border-radius:6px">{lines}</div>
 </div>"""
         self.send_html(handler, 200, self.page('Logs', content, user))
+
+
+    # ------------------------------------------------------------------
+    # Routen: Sync-Verlauf
+    # ------------------------------------------------------------------
+
+    def _connector_app_config(self, conn: dict) -> AppConfig:
+        """Baut aus einem Connector-Datensatz eine AppConfig für den SyncManager."""
+        tags = connector_tags(conn) or ['Nextcloud-Sync']
+        return AppConfig(
+            paperless=PaperlessConfig(
+                base_url=conn['paperless_base_url'],
+                token=conn['paperless_token'],
+            ),
+            nextcloud=NextcloudConfig(
+                base_url=conn['nextcloud_base_url'],
+                username=conn['nextcloud_username'],
+                password=conn['nextcloud_password'],
+                watch_folder=conn['watch_folder'],
+            ),
+            sync=SyncConfig(upload_tags=tags),
+        )
+
+    def _run_sync(self, run_id: int, conn: dict) -> None:
+        """Führt eine einmalige Synchronisation für einen Connector aus und protokolliert sie.
+
+        Läuft in einem Hintergrund-Thread; das Ergebnis landet in sync_runs.
+        """
+        try:
+            config = self._connector_app_config(conn)
+            sync = SyncManager(config)
+            try:
+                sync.connect()
+                result = sync.sync_once()
+                status = 'success' if result.failed == 0 else 'failed'
+                self.db.finish_sync_run(
+                    run_id,
+                    status=status,
+                    processed=result.processed,
+                    uploaded=result.uploaded,
+                    moved_to_trash=result.moved_to_trash,
+                    skipped=result.skipped,
+                    failed=result.failed,
+                    errors=result.errors,
+                )
+                logger.info(
+                    "Sync-Lauf %s (Connector '%s', Benutzer-ID %s): %s - "
+                    "%s verarbeitet, %s hochgeladen, %s fehlgeschlagen",
+                    run_id, conn['name'], conn['user_id'], status,
+                    result.processed, result.uploaded, result.failed,
+                )
+            finally:
+                sync.close()
+        except Exception as e:
+            logger.error("Sync-Lauf %s (Connector '%s') abgebrochen: %s", run_id, conn['name'], e)
+            self.db.finish_sync_run(
+                run_id,
+                status='failed',
+                processed=0, uploaded=0, moved_to_trash=0, skipped=0, failed=1,
+                errors=[f"Sync abgebrochen: {e}"],
+            )
+
+    def route_connector_sync(self, handler, user, token, query, form, conn_id: str) -> None:
+        """Startet eine einmalige Synchronisation für einen Connector (Besitzer oder Admin)."""
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ungültiges CSRF-Token.</p></div>', user))
+            return
+        conn = self._load_connector_for_user(user, conn_id)
+        if conn is None:
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            return
+        if self.db.get_running_run(conn['id']) is not None:
+            self.redirect(handler, '/?notice=' + esc('Für diesen Connector läuft bereits eine Synchronisation.'))
+            return
+        run_id = self.db.create_sync_run(conn['id'], conn['user_id'], trigger='webapp')
+        logger.info("Sync-Lauf %s für Connector '%s' (ID %s) von '%s' gestartet.",
+                    run_id, conn['name'], conn['id'], user['username'])
+        thread = threading.Thread(target=self._run_sync, args=(run_id, conn), daemon=True)
+        thread.start()
+        self.redirect(handler, '/syncs?notice=' + esc('Synchronisation gestartet (siehe Sync-Verlauf).'))
+
+    def route_syncs(self, handler, user, token, query, form) -> None:
+        """Zeigt den Sync-Verlauf — Benutzer sehen nur ihre eigenen Läufe, Admins alle."""
+        notice = query.get('notice', '')
+        is_admin = user['role'] == 'admin'
+        # Server-seitige Sichtbarkeit: Nicht-Admins bekommen ausschließlich eigene Läufe
+        filter_user_id = user['id'] if not is_admin else None
+        if is_admin and query.get('user', '').isdigit():
+            filter_user_id = int(query['user'])
+        runs = self.db.list_sync_runs(user_id=filter_user_id)
+
+        status_label = {'running': ('läuft', 'hint-warn'), 'success': ('erfolgreich', 'hint-ok'),
+                        'failed': ('fehlgeschlagen', 'hint-err')}
+        rows = []
+        for r in runs:
+            label, cls = status_label.get(r['status'], (r['status'], ''))
+            try:
+                errors = json.loads(r['errors'])
+            except (json.JSONDecodeError, TypeError):
+                errors = []
+            error_html = ''
+            if errors:
+                error_html = ('<details><summary>' + esc(f'{len(errors)} Fehler') + '</summary><pre '
+                              'style="white-space:pre-wrap;font-size:0.8rem">'
+                              + esc('\n'.join(errors)) + '</pre></details>')
+            rows.append(
+                '<tr>'
+                f'<td>{r["id"]}</td>'
+                f'<td>{esc(r["started_at"])}</td>'
+                f'<td>{esc(r["connector_name"])}</td>'
+                + (f'<td>{esc(r["owner"])}</td>' if is_admin else '')
+                + f'<td><span class="{cls}">{esc(label)}</span></td>'
+                f'<td>{r["processed"]}</td>'
+                f'<td>{r["uploaded"]}</td>'
+                f'<td>{r["moved_to_trash"]}</td>'
+                f'<td>{r["skipped"]}</td>'
+                f'<td>{r["failed"]}</td>'
+                f'<td>{error_html}</td>'
+                '</tr>'
+            )
+        owner_col = '<th>Benutzer</th>' if is_admin else ''
+        table = (
+            '<table><tr><th>ID</th><th>Gestartet</th><th>Connector</th>' + owner_col +
+            '<th>Status</th><th>Verarb.</th><th>Hochgel.</th><th>Papierkorb</th>'
+            '<th>Überspr.</th><th>Fehlgeschl.</th><th>Fehler</th></tr>'
+            + ''.join(rows) + '</table>'
+            if rows else
+            '<p class="muted">Noch keine Synchronisationen. Starte eine über „Sync starten“ auf dem Dashboard.</p>'
+        )
+        filter_html = ''
+        if is_admin:
+            options = '<option value="">Alle Benutzer</option>' + ''.join(
+                f'<option value="{u["id"]}"{" selected" if query.get("user") == str(u["id"]) else ""}>'
+                f'{esc(u["username"])}</option>'
+                for u in self.db.list_users()
+            )
+            filter_html = (f'<form method="get" action="/syncs" style="display:inline-flex;gap:0.5rem;align-items:center">'
+                           f'<label style="margin:0">Benutzer <select name="user" style="width:auto">{options}</select></label>'
+                           f'<button type="submit" style="margin-top:0" class="small">Filtern</button></form>')
+        content = (f'<div class="card"><h1>Sync-Verlauf</h1>{filter_html}'
+                   f'<p class="muted">{"Alle Synchronisationen aller Benutzer." if is_admin and filter_user_id is None else "Nur deine eigenen Synchronisationen."} Neueste zuerst.</p>'
+                   f'{table}</div>')
+        self.send_html(handler, 200, self.page('Sync-Verlauf', content, user, notice=notice))
+
+    # ------------------------------------------------------------------
+    # Routen: systemweite Konfiguration (nur Admins)
+    # ------------------------------------------------------------------
+
+    MAX_CONFIG_SIZE = 1_000_000  # 1 MB Schutz gegen riesige Uploads
+
+    def route_config_get(self, handler, user, token, query, form) -> None:
+        """Zeigt die systemweite config.yaml zum Editieren an (nur Admins)."""
+        if not self._require_admin(handler, user):
+            return
+        notice = query.get('notice', '')
+        error = query.get('error', '')
+        path = self.config_path
+        content = ''
+        exists = os.path.exists(path)
+        if exists:
+            with open(path, 'r', encoding='utf-8') as f:
+                content = f.read()
+        status_note = (f'Datei: <code>{esc(path)}</code>'
+                       + ('' if exists else ' <span class="muted">(existiert noch nicht, wird beim Speichern angelegt)</span>'))
+        body = f"""
+<div class="card">
+<h1>Konfiguration (config.yaml)</h1>
+<p class="muted">Systemweite Konfiguration für <code>watch</code>/<code>sync</code>/<code>test</code> und die WebApp. {status_note}</p>
+<form method="post" action="/config">
+<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
+<textarea id="config_content" name="content" rows="28"
+  style="width:100%;font-family:'SFMono-Regular',Consolas,monospace;font-size:0.85rem">{esc(content)}</textarea>
+<p class="muted">Beim Speichern wird geprüft, ob die Datei gültiges YAML (Dictionary) ist.</p>
+<button type="submit">Speichern</button>
+</form>
+</div>"""
+        self.send_html(handler, 200, self.page('Konfiguration', body, user, notice=notice, error=error))
+
+    def route_config_post(self, handler, user, token, query, form) -> None:
+        """Speichert die config.yaml (nur Admins, CSRF, YAML-Validierung, atomar)."""
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ungültiges CSRF-Token.</p></div>', user))
+            return
+        content = form.get('content', '')
+        if len(content.encode('utf-8')) > self.MAX_CONFIG_SIZE:
+            self.redirect(handler, '/config?error=' + esc('Datei zu groß (max. 1 MB).'))
+            return
+        # Validieren: muss gültiges YAML-Dictionary sein
+        try:
+            parsed = yaml.safe_load(content)
+        except yaml.YAMLError as e:
+            logger.warning("Admin '%s': config.yaml abgelehnt (ungültiges YAML): %s", user['username'], e)
+            self.redirect(handler, '/config?error=' + esc(f'Ungültiges YAML: {e}'))
+            return
+        if parsed is not None and not isinstance(parsed, dict):
+            self.redirect(handler, '/config?error=' + esc('Die Konfiguration muss ein YAML-Dictionary sein.'))
+            return
+        # Atomar schreiben (tempäre Datei + rename), damit nie eine halbe Datei entsteht
+        path = self.config_path
+        try:
+            dirname = os.path.dirname(os.path.abspath(path)) or '.'
+            fd, tmp = tempfile.mkstemp(prefix='.config-', suffix='.yaml.tmp', dir=dirname)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(content)
+            os.replace(tmp, path)
+        except OSError as e:
+            logger.error("Admin '%s': Schreiben von %s fehlgeschlagen: %s", user['username'], path, e)
+            self.redirect(handler, '/config?error=' + esc(f'Schreiben fehlgeschlagen: {e}'))
+            return
+        logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
+        self.redirect(handler, '/config?notice=' + esc('Konfiguration gespeichert.'))
 
 
 def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:

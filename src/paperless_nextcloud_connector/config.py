@@ -70,12 +70,15 @@ class SyncConfig:
         move_to_trash_after_upload: Datei nach erfolgreichem Upload in den Papierkorb (Trashbin) der Nextcloud verschieben (Standard: True).
         allowed_extensions: Liste der erlaubten Dateierweiterungen (z.B. ``['.pdf', '.png']``).
         create_tags: Automatisch Tags in Paperless erstellen (Standard: True).
+        upload_tags: Tag-Namen, die jedem hochgeladenen Dokument zugewiesen werden
+            (Standard: ``['Nextcloud-Sync']``). Leer = keine Tags.
     """
 
     poll_interval: int = 10
     move_to_trash_after_upload: bool = True
     allowed_extensions: list[str] = field(default_factory=lambda: ['.pdf', '.png', '.jpg', '.jpeg', '.tiff'])
     create_tags: bool = True
+    upload_tags: list[str] = field(default_factory=lambda: ['Nextcloud-Sync'])
 
 
 @dataclass
@@ -226,6 +229,7 @@ def _validate_sync_config(data: dict[str, Any]) -> SyncConfig:
         move_to_trash_after_upload=bool(data.get('move_to_trash_after_upload', True)),
         allowed_extensions=list(data.get('allowed_extensions', ['.pdf', '.png', '.jpg', '.jpeg', '.tiff'])),
         create_tags=bool(data.get('create_tags', True)),
+        upload_tags=[str(t) for t in data.get('upload_tags', ['Nextcloud-Sync'])],
     )
 
 

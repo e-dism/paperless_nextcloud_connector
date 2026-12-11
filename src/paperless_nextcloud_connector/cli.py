@@ -208,7 +208,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if allowed_ips:
         logger.info("IP-Allowlist aktiv (%s): %s", config_path, ', '.join(allowed_ips))
 
-    app = WebApp(args.db, allowed_ips=allowed_ips)
+    app = WebApp(args.db, allowed_ips=allowed_ips, config_path=config_path or 'config.yaml')
     app.install_log_handler(args.log_level)
 
     # Bootstrap: ersten Admin anlegen, falls noch keine Benutzer existieren

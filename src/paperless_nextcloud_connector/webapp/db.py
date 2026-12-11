@@ -43,6 +43,22 @@ CREATE TABLE IF NOT EXISTS connectors (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector_id INTEGER NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'success', 'failed')),
+    processed INTEGER NOT NULL DEFAULT 0,
+    uploaded INTEGER NOT NULL DEFAULT 0,
+    moved_to_trash INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    errors TEXT NOT NULL DEFAULT '[]',
+    trigger TEXT NOT NULL DEFAULT 'webapp'
+);
 """
 
 VALID_ROLES = ('admin', 'user')
@@ -296,6 +312,85 @@ class Database:
         """L\u00f6scht einen Connector."""
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM connectors WHERE id = ?", (connector_id,))
+
+
+    # ------------------------------------------------------------------
+    # Sync-Verlauf (sync_runs)
+    # ------------------------------------------------------------------
+
+    def create_sync_run(self, connector_id: int, user_id: int, trigger: str = 'webapp') -> int:
+        """Legt einen neuen Sync-Lauf an (Status ``running``).
+
+        Returns:
+            Die ID des neuen Sync-Laufs.
+        """
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO sync_runs (connector_id, user_id, trigger) VALUES (?, ?, ?)",
+                (connector_id, user_id, trigger),
+            )
+            return int(cur.lastrowid)
+
+    def finish_sync_run(
+        self,
+        run_id: int,
+        *,
+        status: str,
+        processed: int,
+        uploaded: int,
+        moved_to_trash: int,
+        skipped: int,
+        failed: int,
+        errors: list[str],
+    ) -> None:
+        """Schließt einen Sync-Lauf mit Ergebnis ab."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE sync_runs SET finished_at = datetime('now'), status = ?, "
+                "processed = ?, uploaded = ?, moved_to_trash = ?, skipped = ?, "
+                "failed = ?, errors = ? WHERE id = ?",
+                (status, processed, uploaded, moved_to_trash, skipped, failed,
+                 json.dumps(errors, ensure_ascii=False), run_id),
+            )
+
+    def get_running_run(self, connector_id: int) -> sqlite3.Row | None:
+        """Lädt den aktuell laufenden Sync-Lauf eines Connectors (falls vorhanden)."""
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM sync_runs WHERE connector_id = ? AND status = 'running' "
+                "ORDER BY id DESC LIMIT 1",
+                (connector_id,),
+            )
+            return cur.fetchone()
+
+    def list_sync_runs(self, user_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+        """Listet Sync-Läufe — für Benutzer nur die eigenen, für Admins alle.
+
+        Args:
+            user_id: Wenn gesetzt, nur Läufe dieses Benutzers (erzwungen für
+                Nicht-Admins in der WebApp); sonst alle.
+            limit: Maximale Anzahl (neueste zuerst).
+        """
+        with self._lock:
+            if user_id is None:
+                cur = self._conn.execute(
+                    "SELECT r.*, c.name AS connector_name, u.username AS owner "
+                    "FROM sync_runs r "
+                    "JOIN connectors c ON c.id = r.connector_id "
+                    "JOIN users u ON u.id = r.user_id "
+                    "ORDER BY r.id DESC LIMIT ?",
+                    (limit,),
+                )
+            else:
+                cur = self._conn.execute(
+                    "SELECT r.*, c.name AS connector_name, u.username AS owner "
+                    "FROM sync_runs r "
+                    "JOIN connectors c ON c.id = r.connector_id "
+                    "JOIN users u ON u.id = r.user_id "
+                    "WHERE r.user_id = ? ORDER BY r.id DESC LIMIT ?",
+                    (user_id, limit),
+                )
+            return cur.fetchall()
 
 
 def connector_tags(row: sqlite3.Row) -> list[str]:

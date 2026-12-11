@@ -40,6 +40,14 @@ Funktionen
   serverseitig geprüft; ein nicht existierender Ordner wird abgelehnt
 - **Log-Einsicht**: Ringpuffer der Anwendungslogs mit Filter nach Level und
   Suchtext
+- **Sync-Verlauf** (Tab „Sync-Verlauf“): Jeder Benutzer sieht ausschließlich
+  seine eigenen Synchronisationsläufe (serverseitig erzwungen); Admins sehen
+  alle Läufe inkl. Benutzer-Filter. Pro Connector kann eine einmalige
+  Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
+  Status, Statistiken und Fehlern protokolliert
+- **Konfiguration** (Tab „Konfiguration“, nur Admins): systemweite `config.yaml`
+  direkt im Browser bearbeiten. Beim Speichern wird geprüft, ob die Datei
+  gültiges YAML ist; das Schreiben erfolgt atomar. Nicht-Admins erhalten 403
 
 Rollen und Berechtigungen
 ==========================
@@ -71,6 +79,15 @@ Rollen und Berechtigungen
    * - Logs einsehen
      - ja
      - ja
+   * - Eigenen Sync-Verlauf einsehen
+     - ja
+     - ja (nur eigene)
+   * - Alle Sync-Verläufe einsehen
+     - ja
+     - nein
+   * - config.yaml systemweit bearbeiten
+     - ja
+     - nein
 
 IP-Zugriffsbeschränkung
 =======================
