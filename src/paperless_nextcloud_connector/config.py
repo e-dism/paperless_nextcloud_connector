@@ -92,6 +92,19 @@ class LoggingConfig:
 
 
 @dataclass
+class WebappConfig:
+    """Konfiguration f\u00fcr die WebApp (Befehl ``serve``).
+
+    Attributes:
+        allowed_ips: Optionale Allowlist von IP-Adressen/Netzwerken (CIDR),
+            die auf die WebApp zugreifen d\u00fcrfen. Leer = keine Einschr\u00e4nkung.
+            Beispiel: ``['127.0.0.1', '192.168.1.0/24']``.
+    """
+
+    allowed_ips: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AppConfig:
     """Gesamtkonfiguration der Anwendung.
 
@@ -290,6 +303,53 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     )
 
 
+def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
+    """L\u00e4dt nur den ``webapp``-Abschnitt der Konfiguration (tolerant).
+
+    Im Gegensatz zu :func:`load_config` sind die Abschnitte ``paperless``
+    und ``nextcloud`` hier nicht erforderlich, damit die WebApp auch
+    eigenst\u00e4ndig (ohne Sync-Konfiguration) laufen kann.
+
+    Args:
+        path: Pfad zur Konfigurationsdatei. Wenn ``None``, wird nach
+            ``config.yaml`` im aktuellen Verzeichnis gesucht.
+
+    Returns:
+        Die WebappConfig (leer, wenn kein ``webapp``-Abschnitt existiert).
+
+    Raises:
+        ConfigError: Bei fehlender Datei oder ung\u00fcltigem YAML.
+    """
+    if path is None:
+        path = Path("config.yaml")
+    else:
+        path = Path(path)
+
+    if not path.exists():
+        raise ConfigError(f"Konfigurationsdatei nicht gefunden: {path}")
+
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw_config = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"Fehler beim Parsen der YAML-Datei: {e}") from e
+
+    if raw_config is None:
+        return WebappConfig()
+    if not isinstance(raw_config, dict):
+        raise ConfigError("Konfigurationsdatei muss ein YAML-Dictionary enthalten.")
+
+    data = raw_config.get('webapp') or {}
+    if not isinstance(data, dict):
+        raise ConfigError("Der Abschnitt 'webapp' muss ein YAML-Dictionary sein.")
+
+    allowed_ips = data.get('allowed_ips', [])
+    if not isinstance(allowed_ips, list):
+        raise ConfigError("'webapp.allowed_ips' muss eine Liste von IP-Adressen/Netzwerken sein.")
+
+    return WebappConfig(allowed_ips=[str(ip) for ip in allowed_ips])
+
+
 def create_example_config(path: str | Path = "config.example.yaml") -> None:
     """Erstellt eine Beispiel-Konfigurationsdatei.
 
@@ -346,5 +406,12 @@ logging:
   level: "INFO"
   # Log-Datei (leer = nur Konsole)
   file: ""
+
+# WebApp (Befehl 'serve') - optional
+webapp:
+  # Erlaubte IP-Adressen/Netzwerke (CIDR) für den Zugriff auf die WebApp.
+  # Leer lassen = keine IP-Einschr\u00e4nkung (Zugriff nur \u00fcber den gebundenen Host).
+  # Beispiele: ["127.0.0.1", "192.168.1.0/24", "::1"]
+  allowed_ips: []
 """
     Path(path).write_text(example, encoding='utf-8')

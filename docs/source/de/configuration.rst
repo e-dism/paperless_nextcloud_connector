@@ -64,6 +64,11 @@ Vollständiges Beispiel
      # Log-Datei (leer = nur Konsole)
      file: ""
 
+   # WebApp (Befehl 'serve') - optional
+   webapp:
+     # Erlaubte IPs/Netzwerke (CIDR) für den Zugriff auf die WebApp (leer = keine Einschränkung)
+     allowed_ips: []
+
 Konfigurationsreferenz
 ======================
 
@@ -155,6 +160,24 @@ logging
    * - ``file``
      - string
      - Pfad zur Log-Datei (leer = nur Konsole)
+
+webapp (optional)
+-----------------
+
+Einstellungen für die WebApp (Befehl ``serve``). Dieser Abschnitt ist optional
+und wird nur von ``serve`` ausgewertet — ``watch``/``sync``/``test`` ignorieren ihn.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Feld
+     - Typ
+     - Beschreibung
+   * - ``allowed_ips``
+     - list[string]
+     - Erlaubte IP-Adressen/Netzwerke (CIDR) für den Zugriff auf die WebApp.
+       Leer = keine IP-Einschränkung. Beispiele: ``["127.0.0.1", "192.168.1.0/24", "::1"]``
 
 Umgebungsvariablen
 ==================

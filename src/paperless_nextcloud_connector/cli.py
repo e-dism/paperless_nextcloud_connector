@@ -186,13 +186,29 @@ def cmd_serve(args: argparse.Namespace) -> int:
     """
     import os
     import secrets
+    from pathlib import Path
 
+    from .config import ConfigError, load_webapp_config
     from .webapp.auth import hash_password
     from .webapp.server import WebApp, create_server
 
     setup_logging(args.log_level, args.log_file)
 
-    app = WebApp(args.db)
+    # IP-Allowlist aus der Konfigurationsdatei (webapp.allowed_ips)
+    config_path = args.config
+    if config_path is None and Path('config.yaml').exists():
+        config_path = 'config.yaml'
+    allowed_ips: list[str] = []
+    if config_path is not None:
+        try:
+            allowed_ips = load_webapp_config(config_path).allowed_ips
+        except ConfigError as e:
+            print(f"Konfigurationsfehler: {e}", file=sys.stderr)
+            return 1
+    if allowed_ips:
+        logger.info("IP-Allowlist aktiv (%s): %s", config_path, ', '.join(allowed_ips))
+
+    app = WebApp(args.db, allowed_ips=allowed_ips)
     app.install_log_handler(args.log_level)
 
     # Bootstrap: ersten Admin anlegen, falls noch keine Benutzer existieren
@@ -312,6 +328,12 @@ def create_parser() -> argparse.ArgumentParser:
         '--db',
         default='connector.db',
         help='Pfad zur SQLite-Datenbank der WebApp (Standard: connector.db)',
+    )
+    serve_parser.add_argument(
+        '--config',
+        default=None,
+        help='Pfad zur Konfigurationsdatei für die WebApp-Einstellungen '
+             '(webapp.allowed_ips). Standard: config.yaml im aktuellen Verzeichnis, falls vorhanden',
     )
     serve_parser.add_argument(
         '--log-level',

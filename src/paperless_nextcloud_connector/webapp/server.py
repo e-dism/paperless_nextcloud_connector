@@ -13,6 +13,7 @@ Server-gerenderte Weboberfl\u00e4che (nur Standardbibliothek) mit:
 from __future__ import annotations
 
 import html
+import ipaddress
 import logging
 import re
 import secrets
@@ -145,12 +146,44 @@ class WebApp:
         db: Die SQLite-Datenbank.
         secret: Server-Secret f\u00fcr CSRF-Tokens.
         log_buffer: Ringpuffer f\u00fcr die Log-Einsicht.
+        allowed_ips: Originale Allowlist aus der Konfiguration.
     """
 
-    def __init__(self, db_path: str, secret: bytes | None = None) -> None:
+    def __init__(self, db_path: str, secret: bytes | None = None,
+                 allowed_ips: list[str] | None = None) -> None:
         self.db = Database(db_path)
         self.secret = secret if secret is not None else secrets.token_bytes(32)
         self.log_buffer = RingBufferHandler()
+        self.allowed_ips = list(allowed_ips or [])
+        # Einträge als Netzwerke parsen (CIDR oder einzelne IP); ungültige Einträge als Klartext merken
+        self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        self._allowed_raw: list[str] = []
+        for entry in self.allowed_ips:
+            try:
+                self._allowed_networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                self._allowed_raw.append(entry)
+
+    def ip_allowed(self, client_ip: str) -> bool:
+        """Prüft, ob eine Client-IP gegen die Allowlist verstoßen darf.
+
+        Ohne konfigurierte Allowlist ist jeder Zugriff erlaubt.
+
+        Args:
+            client_ip: IP-Adresse des Clients.
+
+        Returns:
+            ``True`` wenn der Zugriff erlaubt ist.
+        """
+        if not self.allowed_ips:
+            return True
+        if client_ip in self._allowed_raw:
+            return True
+        try:
+            addr = ipaddress.ip_address(client_ip)
+        except ValueError:
+            return False
+        return any(addr in net for net in self._allowed_networks)
 
     def install_log_handler(self, level: str = "INFO") -> None:
         """H\u00e4ngt den Ringpuffer-Handler an den Root-Logger (für die Log-Seite)."""
@@ -287,6 +320,17 @@ class WebApp:
         split = urlsplit(handler.path)
         path = split.path
         query = dict(parse_qsl(split.query))
+
+        # IP-Allowlist: nicht erlaubte Clients bekommen 403, bevor irgendetwas anderes passiert
+        client_ip = handler.client_address[0] if handler.client_address else ''
+        if not self.ip_allowed(client_ip):
+            logger.warning("Zugriff von nicht erlaubter IP %s verweigert (%s %s)",
+                           client_ip, method, path)
+            self.send_html(handler, 403, self.page(
+                'Zugriff verweigert',
+                '<div class="card"><h1>403 - Zugriff verweigert</h1>'
+                '<p>Deine IP-Adresse ist nicht für den Zugriff auf diese WebApp freigeschaltet.</p></div>'))
+            return
 
         form: dict[str, str] = {}
         if method == 'POST':

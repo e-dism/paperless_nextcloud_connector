@@ -68,6 +68,28 @@ Rollen und Berechtigungen
      - ja
      - ja
 
+IP-Zugriffsbeschränkung
+=======================
+
+Über den optionalen Abschnitt ``webapp`` in der Konfigurationsdatei lässt sich
+einschränken, welche IP-Adressen auf die WebApp zugreifen dürfen
+(``serve`` liest automatisch ``config.yaml`` im aktuellen Verzeichnis, oder
+mit ``--config /pfad/zu/config.yaml``):
+
+.. code-block:: yaml
+
+   webapp:
+     # Erlaubte IPs/Netzwerke (CIDR). Leer = keine Einschränkung.
+     allowed_ips:
+       - "127.0.0.1"
+       - "192.168.1.0/24"
+       - "::1"
+
+Nicht freigeschaltete Clients erhalten ``403 - Zugriff verweigert``, bevor
+irgendeine andere Verarbeitung stattfindet. Ohne ``allowed_ips`` gibt es
+keine IP-Einschränkung (der Zugriff ist dann über den gebundenen Host
+``--host`` steuerbar).
+
 Sicherheit
 ==========
 
@@ -75,7 +97,7 @@ Sicherheit
 - Sessions laufen nach 12 Stunden ab, Cookie ist ``HttpOnly`` und ``SameSite=Lax``
 - Alle Formular-POSTs sind gegen CSRF geschützt
 - Die WebApp bindet standardmäßig nur an ``127.0.0.1`` (Loopback). Für Zugriff
-  aus dem Netzwerk ``--host 0.0.0.0`` setzen und idealerweise hinter einen
-  Reverse Proxy mit TLS legen
+  aus dem Netzwerk ``--host 0.0.0.0`` setzen, dabei ``webapp.allowed_ips``
+  konfigurieren und idealerweise hinter einen Reverse Proxy mit TLS legen
 - Die SQLite-Datenbank (``connector.db``) enthält die Zugangsdaten und wird
   nicht in Git committed (siehe ``.gitignore``)
