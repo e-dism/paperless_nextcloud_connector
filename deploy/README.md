@@ -50,7 +50,7 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--hostname NAME` | Hostname of the container | `paperless-connector` |
 | `--ip ADDR/CIDR` | Static IP or `dhcp` | `dhcp` |
 | `--gateway IP` | Gateway address | `192.168.0.1` |
-| `--storage NAME` | Proxmox storage for RootFS | `local-lvm` |
+| `--storage NAME` | Proxmox storage for RootFS | auto-detected: active storage with `rootfs` content (`local-lvm` preferred) |
 | `--cores N` | Number of CPU cores | `1` |
 | `--memory MB` | RAM in megabytes | `512` |
 | `--disk GB` | RootFS size in GB | `2` |
