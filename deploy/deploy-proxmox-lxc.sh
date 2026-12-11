@@ -24,7 +24,7 @@
 #   --storage NAME     Proxmox Storage für RootFS (Default: local-lvm)
 #   --cores N          Anzahl CPU-Kerne (Default: 1)
 #   --memory MB        RAM in MB (Default: 512)
-#   --disk GB          RootFS-Größe in GB (Default: 8)
+#   --disk GB          RootFS-Größe in GB (Default: 2)
 #   --config FILE      Pfad zur config.yaml (kopiert in den Container)
 #   --env FILE         Pfad zur .env (kopiert in den Container)
 #   --unprivileged 0|1  Unprivileged Container (Default: 1)
@@ -60,7 +60,7 @@ STORAGE="local-lvm"
 TEMPLATE="debian-12-standard"
 CORES=1
 MEMORY=512
-DISK_SIZE=8
+DISK_SIZE=2
 CONFIG_FILE=""
 ENV_FILE=""
 UNPRIVILEGED=1
@@ -170,7 +170,7 @@ interactive_config() {
     ask_value "CPU-Kerne"           CORES        "$CORES"
     ask_value "RAM in MB"           MEMORY       "$MEMORY"
     ask_value "Disk in GB"          DISK_SIZE    "$DISK_SIZE"
-    ask_value "Unprivileged (0|1)"  UNPRIVILEGED "$UNPRIVILEGED"
+    if ask_yes_no "Unprivileged (no|yes)" "yes"; then UNPRIVILEGED=1; else UNPRIVILEGED=0; fi
     if [[ -z "$REPO_URL" && -z "$REPO_PATH" ]]; then
         read -r -p "Git-Repo-URL (clone via HTTPS/SSH): " REPO_URL || err "Keine Eingabe möglich (stdin nicht interaktiv?)."
     fi
