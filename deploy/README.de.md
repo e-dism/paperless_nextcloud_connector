@@ -53,7 +53,7 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--storage NAME` | Proxmox Storage für RootFS | `local-lvm` |
 | `--cores N` | Anzahl CPU-Kerne | `1` |
 | `--memory MB` | RAM in Megabyte | `512` |
-| `--disk GB` | RootFS-Größe in GB | `8` |
+| `--disk GB` | RootFS-Größe in GB | `2` |
 | `--config FILE` | Pfad zur `config.yaml` | — |
 | `--env FILE` | Pfad zur `.env` | — |
 | `--unprivileged 0\|1` | Unprivileged Container | `1` |
