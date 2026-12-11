@@ -298,24 +298,47 @@ check_ctid_free() {
     fi
 }
 
-find_template() {
-    if [[ "$DRY_RUN" == true ]]; then
-        OS_TEMPLATE="local:vztmpl/debian-12-standard"
-        warn "Dry-Run-Modus: Template-Suche übersprungen (angenommen: debian-12-standard)."
-        return
-    fi
-    # Suche nach einem verfügbaren Debian-Template
+# Sucht nach einem verfügbaren Debian-Template und setzt OS_TEMPLATE
+detect_template() {
     local templates
     templates=$(pveam available 2>/dev/null | grep -i "debian-1[23]" | awk '{print $2}' | sort -V | tail -1 || true)
     if [[ -z "$templates" ]]; then
         # Fallback: suche im lokalen Storage
         templates=$(ls /var/lib/vz/template/cache/ 2>/dev/null | grep -i "debian-1[23]" | sort -V | tail -1 || true)
     fi
-    if [[ -z "$templates" ]]; then
-        err "Kein Debian-Template gefunden. Bitte mit 'pveam update && pveam download local debian-12-standard' herunterladen."
+    if [[ -n "$templates" ]]; then
+        OS_TEMPLATE="local:vztmpl/${templates}"
     fi
-    OS_TEMPLATE="local:vztmpl/${templates}"
-    log "Verwende Template: $templates"
+}
+
+find_template() {
+    if [[ "$DRY_RUN" == true ]]; then
+        OS_TEMPLATE="local:vztmpl/debian-12-standard"
+        warn "Dry-Run-Modus: Template-Suche übersprungen (angenommen: debian-12-standard)."
+        return
+    fi
+    detect_template
+    if [[ -z "$OS_TEMPLATE" ]]; then
+        # Vor dem Abbruch nachfragen, ob das Image nachgeladen werden soll
+        local answer=""
+        if read -r -p "Kein Debian-Template gefunden. Soll '$TEMPLATE' jetzt nachgeladen werden (pveam update && pveam download local $TEMPLATE)? [J/n]: " answer; then
+            answer="${answer:-j}"
+        else
+            answer="n"
+        fi
+        case "${answer,,}" in
+            j|ja|y|yes)
+                log "Lade Template '$TEMPLATE' nach..."
+                pveam update
+                pveam download local "$TEMPLATE"
+                detect_template
+                ;;
+        esac
+    fi
+    if [[ -z "$OS_TEMPLATE" ]]; then
+        err "Kein Debian-Template gefunden. Manuell nachladen: pveam update && pveam download local $TEMPLATE"
+    fi
+    log "Verwende Template: $OS_TEMPLATE"
 }
 
 # =============================================================================
