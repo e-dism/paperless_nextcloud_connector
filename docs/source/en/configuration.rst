@@ -156,6 +156,24 @@ logging
      - string
      - Path to the log file (empty = console only)
 
+webapp (optional)
+-----------------
+
+Settings for the web app (command ``serve``). This section is optional and is
+only evaluated by ``serve`` — ``watch``/``sync``/``test`` ignore it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Field
+     - Type
+     - Description
+   * - ``allowed_ips``
+     - list[string]
+     - Allowed IP addresses/networks (CIDR) for access to the web app.
+       Empty = no IP restriction. Examples: ``["127.0.0.1", "192.168.1.0/24", "::1"]``
+
 Environment variables
 =====================
 

@@ -34,8 +34,20 @@ Funktionen
   - *Benutzer* können Connectoren nur für sich selbst anlegen und bearbeiten
 - **Eigene Einstellungen**: Jeder Benutzer legt seinen Nextcloud-Watch-Ordner
   und die Paperless-Tags selbst fest
+- **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt
+  per WebDAV geprüft, ob der Ordner existiert (grün = existiert, rot = existiert
+  nicht, gelb = Prüfung nicht möglich). Beim Speichern wird der Ordner erneut
+  serverseitig geprüft; ein nicht existierender Ordner wird abgelehnt
 - **Log-Einsicht**: Ringpuffer der Anwendungslogs mit Filter nach Level und
   Suchtext
+- **Sync-Verlauf** (Tab „Sync-Verlauf“): Jeder Benutzer sieht ausschließlich
+  seine eigenen Synchronisationsläufe (serverseitig erzwungen); Admins sehen
+  alle Läufe inkl. Benutzer-Filter. Pro Connector kann eine einmalige
+  Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
+  Status, Statistiken und Fehlern protokolliert
+- **Konfiguration** (Tab „Konfiguration“, nur Admins): systemweite `config.yaml`
+  direkt im Browser bearbeiten. Beim Speichern wird geprüft, ob die Datei
+  gültiges YAML ist; das Schreiben erfolgt atomar. Nicht-Admins erhalten 403
 
 Rollen und Berechtigungen
 ==========================
@@ -67,6 +79,43 @@ Rollen und Berechtigungen
    * - Logs einsehen
      - ja
      - ja
+   * - Eigenen Sync-Verlauf einsehen
+     - ja
+     - ja (nur eigene)
+   * - Alle Sync-Verläufe einsehen
+     - ja
+     - nein
+   * - config.yaml systemweit bearbeiten
+     - ja
+     - nein
+
+IP-Zugriffsbeschränkung
+=======================
+
+Über den optionalen Abschnitt ``webapp`` in der Konfigurationsdatei lässt sich
+einschränken, welche IP-Adressen auf die WebApp zugreifen dürfen
+(``serve`` liest automatisch ``config.yaml`` im aktuellen Verzeichnis, oder
+mit ``--config /pfad/zu/config.yaml``):
+
+.. code-block:: yaml
+
+   webapp:
+     # Erlaubte IPs/Netzwerke (CIDR). Leer = keine Einschränkung.
+     allowed_ips:
+       - "127.0.0.1"
+       - "192.168.1.0/24"
+       - "::1"
+
+Nicht freigeschaltete Clients erhalten ``403 - Zugriff verweigert``, bevor
+irgendeine andere Verarbeitung stattfindet. Ohne ``allowed_ips`` gibt es
+keine IP-Einschränkung (der Zugriff ist dann über den gebundenen Host
+``--host`` steuerbar).
+
+Die Allowlist ist auch direkt über die WebApp konfigurierbar: Admins
+bearbeiten die ``config.yaml`` im Tab **Konfiguration** — Änderungen an
+``webapp.allowed_ips`` werden beim Speichern sofort neu geladen und sind
+**ohne Neustart** wirksam. Achtung: eine Allowlist, die die eigene IP nicht
+enthält, sperrt den aktuellen Admin sofort aus.
 
 Sicherheit
 ==========
@@ -75,7 +124,7 @@ Sicherheit
 - Sessions laufen nach 12 Stunden ab, Cookie ist ``HttpOnly`` und ``SameSite=Lax``
 - Alle Formular-POSTs sind gegen CSRF geschützt
 - Die WebApp bindet standardmäßig nur an ``127.0.0.1`` (Loopback). Für Zugriff
-  aus dem Netzwerk ``--host 0.0.0.0`` setzen und idealerweise hinter einen
-  Reverse Proxy mit TLS legen
+  aus dem Netzwerk ``--host 0.0.0.0`` setzen, dabei ``webapp.allowed_ips``
+  konfigurieren und idealerweise hinter einen Reverse Proxy mit TLS legen
 - Die SQLite-Datenbank (``connector.db``) enthält die Zugangsdaten und wird
   nicht in Git committed (siehe ``.gitignore``)

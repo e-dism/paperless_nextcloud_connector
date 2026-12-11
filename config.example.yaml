@@ -47,3 +47,10 @@ logging:
   level: "INFO"
   # Log-Datei (leer = nur Konsole)
   file: ""
+
+# WebApp (Befehl 'serve') - optional
+webapp:
+  # Erlaubte IP-Adressen/Netzwerke (CIDR) für den Zugriff auf die WebApp.
+  # Leer lassen = keine IP-Einschränkung (Zugriff nur über den gebundenen Host).
+  # Beispiele: ["127.0.0.1", "192.168.1.0/24", "::1"]
+  allowed_ips: []

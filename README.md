@@ -60,6 +60,9 @@ The web app offers:
 - Creating Nextcloud and Paperless credentials per user (connectors)
 - Setting the Nextcloud watch folder and the Paperless tags by each user
 - Insight into the application logging with filters
+- Optional IP allowlist via `webapp.allowed_ips` in `config.yaml` (e.g. `["127.0.0.1", "192.168.1.0/24"]`)
+- Per-user sync history (users only see their own syncs; admins see all) incl. "start sync" per connector
+- Admin tab for editing the system-wide `config.yaml` (YAML-validated, saved atomically)
 
 Details: [WebApp documentation](docs/source/en/webapp.rst).
 

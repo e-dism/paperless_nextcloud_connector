@@ -165,7 +165,7 @@ class SyncManager:
             paperless_doc = self.paperless.upload_document(
                 file_path=tmp_path,
                 title=Path(nc_file.name).stem,
-                tags=["Nextcloud-Sync"],
+                tags=self.config.sync.upload_tags or ["Nextcloud-Sync"],
             )
             logger.info(
                 f"Erfolgreich zu Paperless hochgeladen: "

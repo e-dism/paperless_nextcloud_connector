@@ -60,6 +60,10 @@ Die WebApp bietet:
 - Anlegen der Nextcloud- und Paperless-Zugangsdaten pro Benutzer (Connectoren)
 - Festlegen des Nextcloud-Watch-Ordners und der Paperless-Tags durch den jeweiligen Benutzer
 - Einsicht in das Anwendungs-Logging mit Filter
+- Live-Prüfung des Nextcloud-Watch-Ordners direkt bei der Eingabe
+- Sync-Verlauf pro Benutzer (Benutzer sehen nur ihre eigenen Syncs; Admins alle) inkl. „Sync starten“ pro Connector
+- Admin-Tab zum systemweiten Bearbeiten der `config.yaml` (YAML-validiert, atomar gespeichert)
+- Optionale IP-Allowlist über `webapp.allowed_ips` in der `config.yaml` (z. B. `["127.0.0.1", "192.168.1.0/24"]`), live ohne Neustart änderbar
 
 Details siehe [WebApp-Dokumentation](docs/source/de/webapp.rst).
 
