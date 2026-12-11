@@ -311,6 +311,19 @@ detect_template() {
     fi
 }
 
+# Listet alle verfügbaren OS-Images (Templates) auf dem Node
+list_os_images() {
+    {
+        pveam available 2>/dev/null | awk '$1=="system" {print $2}'
+        ls /var/lib/vz/template/cache/ 2>/dev/null || true
+    } | sort -u
+}
+
+# Default-OS-Image: Debian mit der höchsten Versionsnummer, das auf dem Node verfügbar ist
+default_os_image() {
+    list_os_images | grep -i '^debian-' | sort -V | tail -1
+}
+
 find_template() {
     if [[ "$DRY_RUN" == true ]]; then
         OS_TEMPLATE="local:vztmpl/debian-12-standard"
@@ -337,6 +350,27 @@ find_template() {
     fi
     if [[ -z "$OS_TEMPLATE" ]]; then
         err "Kein Debian-Template gefunden. Manuell nachladen: pveam update && pveam download local $TEMPLATE"
+    fi
+    # Auswahl des OS-Images: alle verfügbaren Images anzeigen und fragen;
+    # Default ist die höchste verfügbare Debian-Version. Bei EOF (nicht-interaktiv)
+    # wird der Default verwendet.
+    local images default_img choice
+    images=$(list_os_images)
+    if [[ -n "$images" ]]; then
+        default_img=$(default_os_image)
+        [[ -n "$default_img" ]] || default_img=$(head -1 <<<"$images")
+        log "Verfügbare OS-Images auf dem Node:"
+        while read -r img; do log "  - $img"; done <<<"$images"
+        if read -r -p "Welches OS-Image verwenden? [$default_img]: " choice; then
+            choice="${choice:-$default_img}"
+        else
+            choice="$default_img"
+            log "Keine Eingabe möglich — verwende Default: $choice"
+        fi
+        if ! grep -qx -- "$choice" <<<"$images"; then
+            err "OS-Image '$choice' ist auf diesem Node nicht verfügbar."
+        fi
+        OS_TEMPLATE="local:vztmpl/$choice"
     fi
     log "Verwende Template: $OS_TEMPLATE"
 }

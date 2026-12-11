@@ -183,6 +183,12 @@ RestartSec=10
 |---------|----------|
 | `pct: command not found` | Run the script on the Proxmox host, not inside the container |
 | `No Debian template found` | The script asks whether to download it (`pveam update && pveam download local debian-12-standard`); on decline it aborts with this command as hint |
+
+Before creating the container, the script lists all OS images available on the node
+(`pveam available` + `/var/lib/vz/template/cache`) and asks which one to use:
+`Welches OS-Image verwenden? [<default>]:`. The default is the available **Debian
+image with the highest version number**; an entered image that is not available on
+the node is rejected. Without input (EOF), the default is used.
 | `Container ID already in use` | The ID may be used by a VM (shared ID pool) — choose a different ID (`--ctid 152`) |
 | `git clone failed` | Set up an SSH key or use HTTPS with credentials |
 | Service does not start | Check `journalctl -u paperless-connector -n 50` |
