@@ -44,7 +44,7 @@ sudo ./deploy-proxmox-lxc.sh \
 
 | Option | Beschreibung | Default |
 |--------|-------------|---------|
-| `--ctid ID` | Container-ID (Pflicht) | — |
+| `--ctid ID` | Container-ID | nächste freie ID auf dem Node (ab 100) |
 | `--repo-url URL` | Git-Repo-URL (clone) | — |
 | `--repo-path PATH` | Lokaler Pfad (copy via tar) | — |
 | `--hostname NAME` | Hostname des Containers | `paperless-connector` |
@@ -75,6 +75,23 @@ sudo ./deploy-proxmox-lxc.sh \
    Beide Services sind `enabled` und starten daher **automatisch beim Boot des Containers** (`--onboot 1`).
 
 ## Interaktive Abfragen
+
+Bei interaktivem Aufruf (TTY) zeigt das Skript zuerst die Standard-Einstellungen an:
+
+```
+=== Standard-Einstellungen ===
+Container-ID:  151 (nächste freie ID auf diesem Node)
+Hostname:      paperless-connector
+...
+Diese Standard-Einstellungen verwenden? [J/n]:
+```
+
+- **Enter / j** — die Defaults werden übernommen (ohne `--ctid` wird die nächste freie
+  Container-ID auf dem Proxmox-Node vorgeschlagen, ermittelt über `pct list`).
+- **n** — jede Einstellung kann einzeln angepasst werden (Enter = vorgeschlagener Wert).
+
+Ohne TTY (z. B. One-Liner via `bash -c "$(curl ...)"`) laufen keine Prompts; die
+Defaults bzw. die per Optionen übergebenen Werte werden direkt verwendet.
 
 Wird `--webapp` nicht angegeben, fragt das Skript interaktiv:
 ```

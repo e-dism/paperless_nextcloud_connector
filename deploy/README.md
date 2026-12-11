@@ -44,7 +44,7 @@ sudo ./deploy-proxmox-lxc.sh \
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--ctid ID` | Container ID (required) | — |
+| `--ctid ID` | Container ID | next free ID on the node (from 100) |
 | `--repo-url URL` | Git repo URL (clone) | — |
 | `--repo-path PATH` | Local path (copy via tar) | — |
 | `--hostname NAME` | Hostname of the container | `paperless-connector` |
@@ -74,8 +74,24 @@ sudo ./deploy-proxmox-lxc.sh \
    if the web app is selected, additionally `paperless-connector-webapp.service`
    (port 8080, admin credentials from the `.env`). Both services are `enabled` and
    therefore start **automatically when the container boots** (`--onboot 1`).
-
 ## Interactive prompts
+
+On an interactive run (TTY), the script first shows the default settings:
+
+```
+=== Standard-Einstellungen ===
+Container-ID:  151 (nächste freie ID auf diesem Node)
+Hostname:      paperless-connector
+...
+Diese Standard-Einstellungen verwenden? [J/n]:
+```
+
+- **Enter / j** — the defaults are used (without `--ctid`, the next free container
+  ID on the Proxmox node is suggested, determined via `pct list`).
+- **n** — each setting can be adjusted individually (Enter = suggested value).
+
+Without a TTY (e.g. one-liner via `bash -c "$(curl ...)"`), no prompts are shown;
+the defaults or the values passed via options are used directly.
 
 If `--webapp` is not given, the script asks interactively:
 ```
@@ -105,9 +121,9 @@ journalctl -u paperless-connector -f
 # Restart the service
 systemctl restart paperless-connector
 
-# WebApp (falls installiert) erreichbar unter:
-# http://<Container-IP>:8080  (Admin aus PNC_ADMIN_USERNAME in der .env)
-# WebApp-Service-Status/-Logs:
+# WebApp (if installed) reachable at:
+# http://<container-IP>:8080  (admin from PNC_ADMIN_USERNAME in the .env)
+# WebApp service status / logs:
 systemctl status paperless-connector-webapp
 journalctl -u paperless-connector-webapp -f
 ```
@@ -141,9 +157,9 @@ Restart=always
 RestartSec=10
 ```
 
-Wird die WebApp installiert, läuft zusätzlich `paperless-connector-webapp.service`
-(bindet `0.0.0.0:8080`, Admin-Zugang aus `PNC_ADMIN_USERNAME`/`PNC_ADMIN_PASSWORD`
-in der `.env`):
+If the web app is installed, `paperless-connector-webapp.service` runs additionally
+(binds `0.0.0.0:8080`, admin credentials from `PNC_ADMIN_USERNAME`/`PNC_ADMIN_PASSWORD`
+in the `.env`):
 
 ```ini
 [Service]
