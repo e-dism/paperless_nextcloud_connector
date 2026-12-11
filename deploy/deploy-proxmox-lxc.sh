@@ -59,6 +59,7 @@ HOSTNAME="paperless-connector"
 IP_CONFIG="dhcp"
 GATEWAY="192.168.0.1"
 STORAGE=""
+STORAGE_GIVEN=false
 TEMPLATE="debian-12-standard"
 CORES=1
 MEMORY=512
@@ -203,7 +204,8 @@ interactive_config() {
     [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
     log "==============================="
     if ask_yes_no "Diese Standard-Einstellungen verwenden?" "yes"; then
-        ask_storage
+        # Ohne --storage explizit nach dem Storage fragen
+        [[ "$STORAGE_GIVEN" == false ]] && ask_storage
         return
     fi
     log "Einstellungen anpassen (Enter übernimmt jeweils den vorgeschlagenen Wert):"
@@ -211,7 +213,8 @@ interactive_config() {
     ask_value "Hostname"            HOSTNAME     "$HOSTNAME"
     ask_value "IP (ADDR/CIDR|dhcp)" IP_CONFIG    "$IP_CONFIG"
     ask_value "Gateway"             GATEWAY      "$GATEWAY"
-    ask_storage
+    # Ohne --storage explizit nach dem Storage fragen
+    [[ "$STORAGE_GIVEN" == false ]] && ask_storage
     ask_value "CPU-Kerne"           CORES        "$CORES"
     ask_value "RAM in MB"           MEMORY       "$MEMORY"
     ask_value "Disk in GB"          DISK_SIZE    "$DISK_SIZE"
@@ -311,7 +314,7 @@ while [[ $# -gt 0 ]]; do
         --hostname)     HOSTNAME="$2"; shift 2 ;;
         --ip)           IP_CONFIG="$2"; shift 2 ;;
         --gateway)      GATEWAY="$2"; shift 2 ;;
-        --storage)      STORAGE="$2"; shift 2 ;;
+        --storage)      STORAGE="$2"; STORAGE_GIVEN=true; shift 2 ;;
         --cores)        CORES="$2"; shift 2 ;;
         --memory)       MEMORY="$2"; shift 2 ;;
         --disk)         DISK_SIZE="$2"; shift 2 ;;
