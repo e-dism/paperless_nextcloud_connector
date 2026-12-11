@@ -44,7 +44,7 @@ sudo ./deploy-proxmox-lxc.sh \
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--ctid ID` | Container ID | next free ID on the node (from 100) |
+| `--ctid ID` | Container ID | next free ID on the node, considering VMs and containers (from 100) |
 | `--repo-url URL` | Git repo URL (clone) | — |
 | `--repo-path PATH` | Local path (copy via tar) | — |
 | `--hostname NAME` | Hostname of the container | `paperless-connector` |
@@ -177,7 +177,7 @@ RestartSec=10
 |---------|----------|
 | `pct: command not found` | Run the script on the Proxmox host, not inside the container |
 | `No Debian template found` | `pveam update && pveam download local debian-12-standard` |
-| `Container ID already in use` | Choose a different ID (`--ctid 151`) |
+| `Container ID already in use` | The ID may be used by a VM (shared ID pool) — choose a different ID (`--ctid 152`) |
 | `git clone failed` | Set up an SSH key or use HTTPS with credentials |
 | Service does not start | Check `journalctl -u paperless-connector -n 50` |
 | `.env` not copied | Pass `--env ./.env`; the file must exist |

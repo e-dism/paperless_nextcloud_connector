@@ -125,14 +125,15 @@ ask_yes_no() {
     done
 }
 
-# Nächste freie Container-ID auf dem Proxmox-Node (ab 100)
+# Nächste freie ID auf dem Proxmox-Node (ab 100); VMs und Container teilen
+# sich denselben ID-Pool, daher werden pct list UND qm list berücksichtigt
 next_free_ctid() {
     if [[ "$DRY_RUN" == true ]]; then
-        warn "Dry-Run-Modus: Nächste freie CTID geschätzt (100)."
+        warn "Dry-Run-Modus: Nächste freie ID geschätzt (100)."
         echo "100"
         return
     fi
-    pct list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ { if ($1+0 > m) m=$1+0 } END { print (m < 100 ? 100 : m+1) }'
+    { pct list 2>/dev/null; qm list 2>/dev/null; } | awk '$1 ~ /^[0-9]+$/ { if ($1+0 > m) m=$1+0 } END { print (m < 100 ? 100 : m+1) }'
 }
 
 # Wert abfragen; Enter übernimmt den Default
@@ -228,6 +229,9 @@ check_ctid_free() {
     fi
     if pct status "$CTID" &>/dev/null; then
         err "Container-ID $CTID ist bereits vergeben."
+    fi
+    if qm status "$CTID" &>/dev/null; then
+        err "Die ID $CTID wird bereits von einer VM verwendet (VMs und Container teilen sich den ID-Pool)."
     fi
 }
 
