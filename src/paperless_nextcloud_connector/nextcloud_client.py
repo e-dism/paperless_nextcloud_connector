@@ -304,6 +304,31 @@ class NextcloudClient:
                 ) from e
             raise NextcloudError(f"Fehler beim Pr\u00fcfen des Ordners '{path}': {e}") from e
 
+    def create_folder(self, path: str) -> bool:
+        """Legt einen Ordner in Nextcloud an (rekursiv, inkl. Elternordner).
+
+        Args:
+            path: Ordnerpfad relativ zum WebDAV-Root (z.B. ``/Paperless-Uploads/2025``).
+
+        Returns:
+            ``True`` wenn der Ordner danach existiert (angelegt oder bereits vorhanden).
+
+        Raises:
+            NextcloudAuthError: Bei 401/Unauthorized.
+            NextcloudError: Bei anderen Fehlern (z.B. 403 ohne Schreibrecht).
+        """
+        path = path if path.startswith('/') else '/' + path
+        try:
+            self._client.mkdir(path, recursive=True)
+            logger.info(f"Ordner in Nextcloud angelegt: {path}")
+            return self.folder_exists(path)
+        except Exception as e:
+            if '401' in str(e) or 'Unauthorized' in str(e):
+                raise NextcloudAuthError(
+                    f"Authentifizierung bei Nextcloud fehlgeschlagen: {e}"
+                ) from e
+            raise NextcloudError(f"Fehler beim Anlegen des Ordners '{path}': {e}") from e
+
     def file_exists(self, remote_path: str) -> bool:
         """Prüft, ob eine Datei in Nextcloud existiert.
 
@@ -318,6 +343,13 @@ class NextcloudClient:
             return self._client.check(path)
         except Exception:
             return False
+
+    def close(self) -> None:
+        """Schließt die HTTP-Session des WebDAV-Clients und gibt Ressourcen frei."""
+        try:
+            self._client.session.close()
+        except Exception:
+            pass
 
     def get_file_info(self, remote_path: str) -> dict[str, Any] | None:
         """Ruft Metadaten einer Datei ab.

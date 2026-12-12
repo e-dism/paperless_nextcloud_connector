@@ -36,10 +36,15 @@ Funktionen
   - *Benutzer* können Connectoren nur für sich selbst anlegen und bearbeiten
 - **Eigene Einstellungen**: Jeder Benutzer legt seinen Nextcloud-Watch-Ordner
   und die Paperless-Tags selbst fest
+- **Hinweis-Popups**: „?“ neben API-Token und App-Passwort öffnet ein Popup mit Schritt-für-Schritt-Anleitung
+  zum Erstellen des Tokens (Paperless-ngx) bzw. App-Passworts (Nextcloud)
+- **Verbindung testen**: Button im Connector-Formular prüft Paperless, Nextcloud und den Watch-Ordner
+  mit den eingegebenen Daten und nennt bei Fehlern die konkrete Ursache (Auth, Erreichbarkeit, fehlender Ordner)
 - **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt
   per WebDAV geprüft, ob der Ordner existiert (grün = existiert, rot = existiert
-  nicht, gelb = Prüfung nicht möglich). Beim Speichern wird der Ordner erneut
-  serverseitig geprüft; ein nicht existierender Ordner wird abgelehnt
+  nicht, gelb = Prüfung nicht möglich). Fehlt der Ordner, bietet die Live-Prüfung
+  einen Button „Pfad jetzt anlegen" (legt ihn per MKCOL rekursiv in Nextcloud an);
+  beim Speichern wird ein fehlender Ordner automatisch angelegt statt abgelehnt
 - **Log-Einsicht**: Ringpuffer der Anwendungslogs mit Filter nach Level und
   Suchtext
 - **Sync-Verlauf** (Tab „Sync-Verlauf“): Jeder Benutzer sieht ausschließlich
@@ -48,8 +53,12 @@ Funktionen
   Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
   Status, Statistiken und Fehlern protokolliert
 - **Konfiguration** (Tab „Konfiguration“, nur Admins): systemweite `config.yaml`
-  direkt im Browser bearbeiten. Beim Speichern wird geprüft, ob die Datei
-  gültiges YAML ist; das Schreiben erfolgt atomar. Nicht-Admins erhalten 403
+  als **strukturiertes Formular** bearbeiten — jede Variable als eigenes Eingabefeld
+  mit Bezeichnung/Beschreibung ( gruppiert nach paperless / nextcloud / sync /
+  logging / webapp; Checkboxen für Booleans, Zahlenfelder, Listen als kommagetrennt).
+  Unbekannte Schlüssel der Datei bleiben erhalten; das Roh-YAML ist aufklappbar
+  einsehbar. Speichern: atomar, YAML-validiert, ungültige Zahlen werden abgelehnt.
+  Nicht-Admins erhalten 403
 
 Rollen und Berechtigungen
 ==========================
@@ -112,6 +121,21 @@ Nicht freigeschaltete Clients erhalten ``403 - Zugriff verweigert``, bevor
 irgendeine andere Verarbeitung stattfindet. Ohne ``allowed_ips`` gibt es
 keine IP-Einschränkung (der Zugriff ist dann über den gebundenen Host
 ``--host`` steuerbar).
+
+Systemweite Basis-URLs (URL-Sperre)
+====================================
+
+Admins können in der `config.yaml` (Tab **Konfiguration**, Sektion *WebApp*) die
+Checkbox **„Basis-URLs systemweit festlegen"** (`webapp.lock_base_urls: true`)
+aktivieren. Ist sie gesetzt, gelten `paperless.base_url` und `nextcloud.base_url`
+systemweit:
+
+- Im Connector-Formular (anlegen **und** bearbeiten) werden beide Adressen
+  **weiterhin angezeigt**, sind aber **schreibgeschützt** (disabled) mit dem
+  Hinweis „Systemweit vorgegeben — nicht änderbar"
+- Serverseitig werden übermittelte URL-Werte ignoriert und durch die systemweiten
+  Adressen ersetzt (auch bei Verbindungstest und Live-Ordnerprüfung)
+- Ohne die Checkbox bleiben die Felder frei editierbar
 
 Die Allowlist ist auch direkt über die WebApp konfigurierbar: Admins
 bearbeiten die ``config.yaml`` im Tab **Konfiguration** — Änderungen an

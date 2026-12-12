@@ -36,17 +36,26 @@ Features
   and Paperless tags
 - **Log view**: ring buffer of the application logs with filter by level
   and search text
+- **Hint popups**: “?” next to API token and app password opens a popup with step-by-step
+  instructions for creating the token (Paperless-ngx) or app password (Nextcloud)
+- **Test connection**: button in the connector form checks Paperless, Nextcloud and the watch folder
+  with the entered data and names the concrete cause on errors (auth, reachability, missing folder)
 - **Live folder check**: when entering the Nextcloud watch folder, it is
   checked directly via WebDAV whether the folder exists (green = exists,
-  red = does not exist, yellow = check not possible). On save, the folder is
-  checked again server-side; a non-existent folder is rejected
+  red = does not exist, yellow = check not possible). If the folder is missing, the live check
+  offers a "create path now" button (creates it via MKCOL, recursive, in Nextcloud);
+  on save, a missing folder is created automatically instead of being rejected
 - **Sync history** (tab "Sync history"): each user sees exclusively their
   own synchronisation runs (enforced server-side); admins see all runs
   including a user filter. A one-off sync can be triggered per connector via
   "Start sync"; every run is logged with status, statistics and errors
-- **Configuration** (tab "Configuration", admins only): edit the
-  system-wide `config.yaml` directly in the browser. On save it is validated
-  as YAML and written atomically. Non-admins get 403
+- **Configuration** (tab "Configuration", admins only): edit the system-wide
+  `config.yaml` as a **structured form** — every variable as its own input field
+  with label/description (grouped by paperless / nextcloud / sync / logging /
+  webapp; checkboxes for booleans, number fields, lists as comma-separated).
+  Unknown keys of the file are preserved; the raw YAML is available in a
+  collapsible view. Saving: atomic, YAML-validated, invalid numbers rejected.
+  Non-admins get 403
 
 Roles and permissions
 =====================
@@ -108,6 +117,21 @@ reads ``config.yaml`` in the current directory, or use
 Clients that are not allowed receive ``403 - Access denied`` before any other
 processing takes place. Without ``allowed_ips`` there is no IP restriction
 (access is then controlled via the bound host ``--host``).
+
+System-wide base URLs (URL lock)
+================================
+
+Admins can enable the checkbox **"Lock base URLs system-wide"**
+(`webapp.lock_base_urls: true`) in the `config.yaml` (tab **Configuration**,
+section *WebApp*). When set, `paperless.base_url` and `nextcloud.base_url`
+apply system-wide:
+
+- In the connector form (create **and** edit) both addresses are still
+  **displayed** but **read-only** (disabled) with the note
+  "Set system-wide — not editable"
+- Server-side, submitted URL values are ignored and replaced by the system-wide
+  addresses (also in the connection test and live folder check)
+- Without the checkbox the fields remain freely editable
 
 The allowlist is also configurable directly via the web app: admins edit the
 ``config.yaml`` in the **Configuration** tab — changes to

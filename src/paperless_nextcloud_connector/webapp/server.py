@@ -24,7 +24,7 @@ import threading
 from collections import deque
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import yaml
 
@@ -34,9 +34,11 @@ from ..config import (
     NextcloudConfig,
     PaperlessConfig,
     SyncConfig,
+    WebappConfig,
     load_webapp_config,
 )
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
+from ..paperless_client import PaperlessAuthError, PaperlessClient, PaperlessError
 from ..sync import SyncManager
 from .auth import (
     csrf_token,
@@ -99,6 +101,25 @@ code { background: #f0f2f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
 .hint-ok { color: #1b5e20; font-weight: 600; font-size: 0.85rem; }
 .hint-err { color: #c0392b; font-weight: 600; font-size: 0.85rem; }
 .hint-warn { color: #b06000; font-size: 0.85rem; }
+.hint-btn { display: inline-flex; align-items: center; justify-content: center;
+  width: 1.3rem; height: 1.3rem; border-radius: 50%; border: 1px solid #2c3e50;
+  background: #fff; color: #2c3e50; font-weight: 700; font-size: 0.8rem;
+  cursor: pointer; padding: 0; margin: 0; vertical-align: middle; }
+.hint-btn:hover { background: #2c3e50; color: #fff; }
+.modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+  z-index: 100; align-items: center; justify-content: center; }
+.modal-overlay.open { display: flex; }
+.modal { background: #fff; border-radius: 8px; max-width: 520px; width: 92%;
+  padding: 1.25rem 1.5rem; box-shadow: 0 8px 30px rgba(0,0,0,0.3); }
+.modal h3 { margin-top: 0; font-size: 1.05rem; }
+.modal ol { padding-left: 1.2rem; }
+.modal li { margin-bottom: 0.35rem; }
+.modal .close-btn { float: right; background: #7f8c9b; }
+.test-result { margin-top: 0.8rem; }
+.test-result .res-line { padding: 0.4rem 0.6rem; border-radius: 5px; margin-bottom: 0.3rem;
+  font-size: 0.88rem; }
+.test-result .res-ok { background: #e8f5e9; color: #1b5e20; }
+.test-result .res-err { background: #fdecea; color: #922b21; }
 """
 
 
@@ -132,11 +153,48 @@ def normalize_watch_folder(folder: str) -> str:
     return folder if folder.startswith('/') else '/' + folder
 
 
+# Popups mit Anleitungen zum Erstellen von API-Token bzw. App-Passwort (Connector-Formular).
+CONNECTOR_FORM_MODALS = """
+<div class="modal-overlay" id="modal-paperless-token">
+<div class="modal">
+<button type="button" class="close-btn small" data-close>&times; Schließen</button>
+<h3>API-Token in Paperless-ngx erstellen</h3>
+<ol>
+<li>In Paperless-ngx anmelden.</li>
+<li>Oben rechts auf den <strong>Profil-/Benutzernamen</strong> klicken.</li>
+<li><strong>„API-Authentifizierungstoken“</strong> (bzw. „Auth Tokens“) öffnen.</li>
+<li>Token <strong>generieren</strong> und in die Zwischenablage <strong>kopieren</strong>.</li>
+<li>Hier ins Feld <strong>„API-Token“</strong> einfügen.</li>
+</ol>
+<p class="muted">Der Token ist ein langes Secret — er wird nur für die Verbindung zu Paperless-ngx verwendet.</p>
+</div>
+</div>
+<div class="modal-overlay" id="modal-nextcloud-pass">
+<div class="modal">
+<button type="button" class="close-btn small" data-close>&times; Schließen</button>
+<h3>App-Passwort in Nextcloud erstellen</h3>
+<ol>
+<li>In Nextcloud anmelden.</li>
+<li>Oben rechts auf das <strong>Profilbild</strong> klicken → <strong>„Einstellungen“</strong>.</li>
+<li>Im Menü <strong>„Sicherheit“</strong> öffnen.</li>
+<li>Bereich <strong>„App-Passwörter“</strong> → neues App-Passwort erzeugen, z. B. <code>paperless-connector</code>.</li>
+<li>Das angezeigte Passwort <strong>kopieren</strong> und hier ins Feld <strong>„App-Passwort“</strong> einfügen.</li>
+</ol>
+<p class="muted">Wichtig: Das App-Passwort ist <strong>nicht</strong> Ihr normales Nextcloud-Login-Passwort.</p>
+</div>
+</div>
+"""
+
 # JavaScript für die Live-Prüfung des Nextcloud-Ordners im Connector-Formular.
 # Als eigene Konstante (kein f-String), damit die JS-Klammern nicht escapt werden müssen.
 CONNECTOR_FORM_JS = """
 <script>
 (function () {
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
   var form = document.querySelector('form[action^="/connectors"]');
   if (!form) return;
   var folder = document.getElementById('watch_folder');
@@ -165,7 +223,34 @@ CONNECTOR_FORM_JS = """
       if (d.status === 'ok' && d.exists) {
         setHint('✓ Ordner existiert in Nextcloud', 'hint-ok');
       } else if (d.status === 'not_found') {
-        setHint('✗ Ordner existiert nicht in Nextcloud', 'hint-err');
+        hint.innerHTML = '✗ Ordner existiert nicht in Nextcloud &nbsp;'
+          + '<button type="button" id="create-folder-btn" class="small">Pfad jetzt anlegen</button>';
+        hint.className = 'hint-err';
+        var cbtn = document.getElementById('create-folder-btn');
+        if (cbtn) cbtn.addEventListener('click', function () {
+          var csrf = form.querySelector('input[name="csrf"]').value;
+          var body = new URLSearchParams({
+            csrf: csrf,
+            nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
+            nextcloud_username: document.getElementById('nextcloud_username').value,
+            nextcloud_password: document.getElementById('nextcloud_password').value,
+            watch_folder: folder.value
+          });
+          setHint('Lege Ordner an ...', 'muted');
+          fetch('/api/nextcloud/create-folder', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body.toString()
+          }).then(function (r) { return r.json(); }).then(function (d2) {
+            if (d2.exists) {
+              setHint('✓ ' + esc(d2.message), 'hint-ok');
+            } else {
+              setHint('✗ ' + esc(d2.message), 'hint-err');
+            }
+          }).catch(function () {
+            setHint('✗ Anlegen fehlgeschlagen (Server nicht erreichbar)', 'hint-err');
+          });
+        });
       } else {
         setHint('Prüfung nicht möglich: ' + d.message, 'hint-warn');
       }
@@ -183,9 +268,141 @@ CONNECTOR_FORM_JS = """
     if (el) el.addEventListener('input', onInput);
   });
   check();
+
+  // Hinweis-Popups (Modal)
+  document.querySelectorAll('.hint-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var m = document.getElementById(btn.getAttribute('data-modal'));
+      if (m) m.classList.add('open');
+    });
+  });
+  document.querySelectorAll('.modal-overlay').forEach(function (ov) {
+    ov.addEventListener('click', function (e) { if (e.target === ov) ov.classList.remove('open'); });
+    ov.querySelectorAll('[data-close]').forEach(function (b) {
+      b.addEventListener('click', function () { ov.classList.remove('open'); });
+    });
+  });
+
+  // Verbindung testen
+  var testBtn = document.getElementById('test-connection-btn');
+  var testRes = document.getElementById('test-result');
+  if (testBtn) {
+    testBtn.addEventListener('click', function () {
+      var csrf = form.querySelector('input[name="csrf"]').value;
+      var body = new URLSearchParams({
+        csrf: csrf,
+        paperless_base_url: document.getElementById('paperless_base_url').value,
+        paperless_token: document.getElementById('paperless_token').value,
+        nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
+        nextcloud_username: document.getElementById('nextcloud_username').value,
+        nextcloud_password: document.getElementById('nextcloud_password').value,
+        watch_folder: folder.value
+      });
+      testBtn.disabled = true;
+      testRes.innerHTML = '<div class="res-line" style="background:#f0f2f5">Teste Verbindungen ...</div>';
+      fetch('/api/test-connection', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body.toString()
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        testBtn.disabled = false;
+        if (d.error) {
+          testRes.innerHTML = '<div class="res-line res-err">' + esc(d.error) + '</div>';
+          return;
+        }
+        var html = '';
+        [['Paperless-ngx', d.paperless], ['Nextcloud', d.nextcloud], ['Watch-Ordner', d.watch_folder]].forEach(function (pair) {
+          var label = pair[0], r = pair[1];
+          var cls = r.ok ? 'res-ok' : 'res-err';
+          var icon = r.ok ? '✓' : '✗';
+          html += '<div class="res-line ' + cls + '"><strong>' + icon + ' ' + label + ':</strong> ' + esc(r.message || '') + '</div>';
+        });
+        testRes.innerHTML = html;
+      }).catch(function () {
+        testBtn.disabled = false;
+        testRes.innerHTML = '<div class="res-line res-err">Verbindungstest fehlgeschlagen (Server nicht erreichbar).</div>';
+      });
+    });
+  }
 })();
 </script>
 """
+
+
+# Struktur-Schema für den Konfigurations-Tab: (Sektion, Titel, Felder).
+# Feld: (Key, Label, Typ, Default/Hinweis). Typen: text, password, number, checkbox, select, list
+CONFIG_SCHEMA = [
+    ('paperless', 'Paperless-ngx', [
+        ('base_url', 'Basis-URL', 'text', 'https://paperless.example.com'),
+        ('token', 'API-Token', 'password', '${PAPERLESS_TOKEN}'),
+        ('timeout', 'HTTP-Timeout (Sekunden)', 'number', '30'),
+    ]),
+    ('nextcloud', 'Nextcloud', [
+        ('base_url', 'Basis-URL', 'text', 'https://cloud.example.com'),
+        ('username', 'Benutzername', 'text', 'dein-benutzername'),
+        ('password', 'App-Passwort', 'password', '${NEXTCLOUD_PASSWORD}'),
+        ('watch_folder', 'Watch-Ordner (relativ zum WebDAV-Root)', 'text', '/Paperless-Uploads'),
+        ('timeout', 'HTTP-Timeout (Sekunden)', 'number', '30'),
+        ('verify_ssl', 'SSL-Zertifikat prüfen (false bei selbstsigniert)', 'checkbox', True),
+    ]),
+    ('sync', 'Synchronisation', [
+        ('poll_interval', 'Poll-Intervall (Sekunden)', 'number', '10'),
+        ('move_to_trash_after_upload', 'Nach Upload in Papierkorb verschieben', 'checkbox', True),
+        ('allowed_extensions', 'Erlaubte Dateiendungen (kommagetrennt)', 'list', '.pdf, .png, .jpg, .jpeg, .tiff'),
+        ('create_tags', 'Tags in Paperless automatisch anlegen', 'checkbox', True),
+        ('upload_tags', 'Paperless-Tags für Uploads (kommagetrennt)', 'list', 'Nextcloud-Sync'),
+    ]),
+    ('logging', 'Logging', [
+        ('level', 'Log-Level', 'select', 'INFO'),
+        ('file', 'Log-Datei (leer = nur Konsole)', 'text', ''),
+    ]),
+    ('webapp', 'WebApp (nur Befehl serve)', [
+        ('allowed_ips', 'Erlaubte IPs/Netzwerke (kommagetrennt, leer = keine Einschränkung)', 'list', ''),
+        ('lock_base_urls', 'Basis-URLs systemweit festlegen (paperless.base_url / nextcloud.base_url im Connector-Formular schreibgeschützt)', 'checkbox', False),
+    ]),
+]
+
+LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+
+
+def _config_value(config: dict, section: str, field: str, default):
+    """Liest einen Wert aus der geparsten config.yaml (mit Fallbacks)."""
+    sec = config.get(section)
+    if not isinstance(sec, dict):
+        return default
+    value = sec.get(field, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, list):
+        return ', '.join(str(v) for v in value)
+    return value
+
+
+def _parse_config_form(form: dict) -> tuple[dict, list[str]]:
+    """Baut aus den Formularfeldern wieder ein config-Dict. Returns (config, errors)."""
+    config: dict = {}
+    errors: list[str] = []
+    for section, _title, fields in CONFIG_SCHEMA:
+        sec: dict = {}
+        for field, _label, ftype, default in fields:
+            name = f'{section}.{field}'
+            raw = form.get(name)
+            if ftype == 'checkbox':
+                sec[field] = raw is not None  # Checkbox nur gesendet, wenn angehakt
+            elif ftype == 'number':
+                try:
+                    sec[field] = int(raw) if raw not in (None, '') else int(default)
+                except (ValueError, TypeError):
+                    errors.append(f'{section}.{field}: „{raw}“ ist keine gültige Zahl.')
+                    sec[field] = int(default) if str(default).isdigit() else 0
+            elif ftype == 'list':
+                sec[field] = [t.strip() for t in re.split(r'[,\n]', raw or '') if t.strip()]
+            elif ftype == 'select':
+                sec[field] = raw if raw in LOG_LEVELS else str(default)
+            else:
+                sec[field] = raw if raw is not None else ''
+        config[section] = sec
+    return config, errors
 
 
 class RingBufferHandler(logging.Handler):
@@ -234,6 +451,8 @@ class WebApp:
         self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._allowed_raw: list[str] = []
         self.set_allowed_ips(allowed_ips or [])
+        self.webapp_config = WebappConfig(allowed_ips=self.allowed_ips)
+        self.reload_config_settings()
 
     def set_allowed_ips(self, allowed_ips: list[str]) -> None:
         """Setzt die IP-Allowlist und parst die Einträge (CIDR oder einzelne IP).
@@ -248,6 +467,45 @@ class WebApp:
                 self._allowed_networks.append(ipaddress.ip_network(entry, strict=False))
             except ValueError:
                 self._allowed_raw.append(entry)
+
+    def reload_config_settings(self) -> None:
+        """Lädt webapp-Einstellungen (Allowlist, URL-Sperre, systemweite Basis-URLs) aus der config.yaml neu."""
+        try:
+            cfg = load_webapp_config(self.config_path)
+        except ConfigError as e:
+            logger.warning("Neuladen der WebApp-Einstellungen aus %s fehlgeschlagen: %s",
+                           self.config_path, e)
+            return
+        self.webapp_config = cfg
+        self.set_allowed_ips(cfg.allowed_ips)
+        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s",
+                    self.config_path, ', '.join(cfg.allowed_ips) or '(leer)',
+                    cfg.lock_base_urls)
+
+    @property
+    def base_urls_locked(self) -> bool:
+        """True, wenn die Basis-URLs systemweit vorgegeben sind."""
+        return bool(self.webapp_config.lock_base_urls)
+
+    @property
+    def locked_paperless_url(self) -> str:
+        return self.webapp_config.paperless_base_url if self.base_urls_locked else ''
+
+    @property
+    def locked_nextcloud_url(self) -> str:
+        return self.webapp_config.nextcloud_base_url if self.base_urls_locked else ''
+
+    def apply_locked_urls(self, values: dict) -> dict:
+        """Erzwingt die systemweiten Basis-URLs in einem Formular-Dict (serverseitig).
+
+        Greift nur, wenn die Sperre aktiv ist UND eine systemweite URL konfiguriert ist.
+        """
+        if self.base_urls_locked:
+            if self.locked_paperless_url:
+                values['paperless_base_url'] = self.locked_paperless_url
+            if self.locked_nextcloud_url:
+                values['nextcloud_base_url'] = self.locked_nextcloud_url
+        return values
 
     def reload_allowed_ips(self) -> None:
         """Lädt die IP-Allowlist aus der config.yaml neu (z.B. nach Änderung über /config).
@@ -357,14 +615,29 @@ class WebApp:
 
     def _connector_form(self, action: str, csrf: str, conn: dict | None,
                         users: list | None, selected_user_id: int | None,
-                        error: str = '') -> str:
+                        error: str = '', locked_urls: tuple[str, str] | None = None) -> str:
         """Rendert das Connector-Formular (anlegen/bearbeiten)."""
         c = conn or {}
         raw_tags = c.get('paperless_tags', '')
         if isinstance(raw_tags, str):
-            tags_value = raw_tags
+            # DB-Zeile: paperless_tags ist ein JSON-String (z.B. '["A", "B"]') -> als Liste anzeigen
+            try:
+                parsed = json.loads(raw_tags)
+                tags_value = ', '.join(str(t) for t in parsed) if isinstance(parsed, list) else raw_tags
+            except (json.JSONDecodeError, TypeError):
+                tags_value = raw_tags
         else:
             tags_value = ', '.join(connector_tags(c)) if c else ''
+        # Systemweite URL-Sperre: Felder schreibgeschützt, Wert = systemweite URL
+        locked_paperless, locked_nextcloud = locked_urls if locked_urls else ('', '')
+        paperless_value = locked_paperless or c.get('paperless_base_url', '')
+        nextcloud_value = locked_nextcloud or c.get('nextcloud_base_url', '')
+        paperless_lock_attr = 'disabled' if locked_paperless else ''
+        nextcloud_lock_attr = 'disabled' if locked_nextcloud else ''
+        paperless_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+                               if locked_paperless else '')
+        nextcloud_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+                               if locked_nextcloud else '')
         if users is not None:
             options = ''.join(
                 f'<option value="{u["id"]}"{" selected" if u["id"] == selected_user_id else ""}>'
@@ -387,9 +660,10 @@ class WebApp:
 <input type="text" id="name" name="name" required value="{esc(c.get('name', ''))}">
 <h2>Paperless-ngx</h2>
 <label for="paperless_base_url">Basis-URL</label>
-<input type="url" id="paperless_base_url" name="paperless_base_url" required
-       placeholder="https://paperless.example.com" value="{esc(c.get('paperless_base_url', ''))}">
-<label for="paperless_token">API-Token</label>
+<input type="url" id="paperless_base_url" name="paperless_base_url" required {paperless_lock_attr}
+       placeholder="https://paperless.example.com" value="{esc(paperless_value)}">
+{paperless_lock_note}
+<label for="paperless_token">API-Token <button type="button" class="hint-btn" data-modal="modal-paperless-token" title="Wie erstelle ich einen API-Token?">?</button></label>
 <input type="password" id="paperless_token" name="paperless_token" {'' if c else 'required'}
        value="{esc(c.get('paperless_token', '')) if c else ''}" autocomplete="off">
 <label for="paperless_tags">Paperless-Tags (kommagetrennt)</label>
@@ -397,12 +671,13 @@ class WebApp:
        placeholder="z.B. Nextcloud-Sync, Rechnung" value="{esc(tags_value)}">
 <h2>Nextcloud</h2>
 <label for="nextcloud_base_url">Basis-URL</label>
-<input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required
-       placeholder="https://cloud.example.com" value="{esc(c.get('nextcloud_base_url', ''))}">
+<input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required {nextcloud_lock_attr}
+       placeholder="https://cloud.example.com" value="{esc(nextcloud_value)}">
+{nextcloud_lock_note}
 <label for="nextcloud_username">Benutzername</label>
 <input type="text" id="nextcloud_username" name="nextcloud_username" required
        value="{esc(c.get('nextcloud_username', ''))}">
-<label for="nextcloud_password">App-Passwort</label>
+<label for="nextcloud_password">App-Passwort <button type="button" class="hint-btn" data-modal="modal-nextcloud-pass" title="Wie erstelle ich ein App-Passwort?">?</button></label>
 <input type="password" id="nextcloud_password" name="nextcloud_password" {'' if c else 'required'}
        value="{esc(c.get('nextcloud_password', '')) if c else ''}" autocomplete="off">
 <label for="watch_folder">Zu \u00fcberwachender Ordner (relativ zum WebDAV-Root)</label>
@@ -411,9 +686,12 @@ class WebApp:
 <div><span id="watch_folder_hint" class="muted"></span></div>
 {hint}
 <button type="submit">Speichern</button>
+<button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
 <a class="btn secondary" href="/">Abbrechen</a>
+<div id="test-result" class="test-result"></div>
 </form>
 </div>
+{CONNECTOR_FORM_MODALS}
 {CONNECTOR_FORM_JS}"""
 
     # ------------------------------------------------------------------
@@ -466,6 +744,8 @@ class WebApp:
             ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
             ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
             ('POST', r'^/api/nextcloud/check-folder$', self.route_check_folder, True),
+            ('POST', r'^/api/nextcloud/create-folder$', self.route_create_folder, True),
+            ('POST', r'^/api/test-connection$', self.route_test_connection, True),
             ('GET', r'^/syncs$', self.route_syncs, True),
             ('POST', r'^/connectors/(\d+)/sync$', self.route_connector_sync, True),
             ('GET', r'^/config$', self.route_config_get, True),
@@ -526,7 +806,8 @@ class WebApp:
     def redirect(self, handler: BaseHTTPRequestHandler, location: str,
                  extra_headers: list[tuple[str, str]] | None = None) -> None:
         handler.send_response(303)
-        handler.send_header('Location', location)
+        # Location-Header latin-1-sicher kodieren (deutsche Umlaute in Nachrichten)
+        handler.send_header('Location', quote(location, safe='/?=&'))
         for key, value in (extra_headers or []):
             handler.send_header(key, value)
         handler.send_header('Content-Length', '0')
@@ -568,7 +849,8 @@ class WebApp:
         except NextcloudError as e:
             return 'error', f"Nextcloud nicht erreichbar: {e}"
         finally:
-            pass
+            client.close()
+
 
     def can_manage_connector(self, user_dict: dict, conn: dict) -> bool:
         """Admins d\u00fcrfen alle Connectoren verwalten, Benutzer nur eigene."""
@@ -675,7 +957,7 @@ class WebApp:
         users = self.db.list_users() if user['role'] == 'admin' else None
         selected = user['id']
         content = self._connector_form('/connectors/new', csrf_token(self.secret, token),
-                                       None, users, selected)
+                                       None, users, selected, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
         self.send_html(handler, 200, self.page('Connector anlegen', content, user))
 
     def route_connector_new_post(self, handler, user, token, query, form) -> None:
@@ -692,13 +974,26 @@ class WebApp:
         else:
             owner_id = user['id']
         data, errors = self._connector_form_data(form)
+        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
+        data = self.apply_locked_urls(data)
+        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
+        data = self.apply_locked_urls(data)
         if not errors:
             # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
             fstatus, fmessage = self.check_folder_exists(
                 data['nextcloud_base_url'], data['nextcloud_username'],
                 data['nextcloud_password'], data['watch_folder'])
             if fstatus == 'not_found':
-                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+                # Ordner fehlt -> automatisch in Nextcloud anlegen
+                cstatus, cmessage = self.create_remote_folder(
+                    data['nextcloud_base_url'], data['nextcloud_username'],
+                    data['nextcloud_password'], data['watch_folder'])
+                if cstatus in ('created', 'already_exists'):
+                    logger.info("Ordner '%s' beim Anlegen automatisch erstellt (%s).",
+                                data['watch_folder'], cstatus)
+                else:
+                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
+                                  f"und konnte nicht angelegt werden: {cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -708,7 +1003,7 @@ class WebApp:
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
                 self._connector_form('/connectors/new', csrf_token(self.secret, token),
                                      {**form, 'paperless_tags': form.get('paperless_tags', '')},
-                                     users, owner_id)
+                                     users, owner_id, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
             self.send_html(handler, 400, self.page('Connector anlegen', content, user))
             return
         conn_id = self.db.create_connector(
@@ -725,7 +1020,7 @@ class WebApp:
         owner = self.db.get_user(owner_id)
         logger.info("Connector '%s' (ID %s) angelegt f\u00fcr Benutzer '%s' von '%s'.",
                     data['name'], conn_id, owner['username'], user['username'])
-        self.redirect(handler, '/?notice=' + esc('Connector erfolgreich angelegt.'))
+        self.redirect(handler, '/?notice=' + ('Connector erfolgreich angelegt.'))
 
     def _load_connector_for_user(self, user: dict, conn_id: str) -> dict | None:
         try:
@@ -743,7 +1038,7 @@ class WebApp:
             self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
             return
         content = self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
-                                       conn, None, user['id'])
+                                       conn, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
         self.send_html(handler, 200, self.page('Connector bearbeiten', content, user))
 
     def route_connector_edit_post(self, handler, user, token, query, form, conn_id: str) -> None:
@@ -768,7 +1063,16 @@ class WebApp:
                 data['nextcloud_base_url'], data['nextcloud_username'],
                 data['nextcloud_password'], data['watch_folder'])
             if fstatus == 'not_found':
-                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+                # Ordner fehlt -> automatisch in Nextcloud anlegen
+                cstatus, cmessage = self.create_remote_folder(
+                    data['nextcloud_base_url'], data['nextcloud_username'],
+                    data['nextcloud_password'], data['watch_folder'])
+                if cstatus in ('created', 'already_exists'):
+                    logger.info("Ordner '%s' beim Speichern automatisch erstellt (%s).",
+                                data['watch_folder'], cstatus)
+                else:
+                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
+                                  f"und konnte nicht angelegt werden: {cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -777,7 +1081,7 @@ class WebApp:
             merged = {**conn, **form}
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
                 self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
-                                     merged, None, user['id'])
+                                     merged, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
             self.send_html(handler, 400, self.page('Connector bearbeiten', content, user))
             return
         self.db.update_connector(
@@ -792,7 +1096,7 @@ class WebApp:
             paperless_tags=data['paperless_tags'],
         )
         logger.info("Connector '%s' (ID %s) von '%s' aktualisiert.", data['name'], conn['id'], user['username'])
-        self.redirect(handler, '/?notice=' + esc('Connector erfolgreich gespeichert.'))
+        self.redirect(handler, '/?notice=' + ('Connector erfolgreich gespeichert.'))
 
     def route_connector_delete(self, handler, user, token, query, form, conn_id: str) -> None:
         if not self.check_csrf(user, token, form):
@@ -804,7 +1108,64 @@ class WebApp:
             return
         self.db.delete_connector(conn['id'])
         logger.info("Connector '%s' (ID %s) von '%s' gel\u00f6scht.", conn['name'], conn['id'], user['username'])
-        self.redirect(handler, '/?notice=' + esc('Connector gel\u00f6scht.'))
+        self.redirect(handler, '/?notice=' + ('Connector gel\u00f6scht.'))
+
+    def create_remote_folder(self, base_url: str, username: str, password: str,
+                             folder: str, timeout: int = 8) -> tuple[str, str]:
+        """Legt einen Ordner in Nextcloud an, falls er fehlt.
+
+        Returns:
+            Status: ``'created'``, ``'already_exists'``, ``'auth_error'`` oder ``'error'``.
+        """
+        folder = normalize_watch_folder(folder)
+        client = NextcloudClient(
+            base_url=base_url.rstrip('/'),
+            username=username,
+            password=password,
+            watch_folder=folder,
+            timeout=timeout,
+        )
+        try:
+            if client.folder_exists(folder):
+                return 'already_exists', f"Ordner '{folder}' existiert bereits."
+            client.create_folder(folder)
+            if client.folder_exists(folder):
+                return 'created', f"Ordner '{folder}' wurde in Nextcloud angelegt."
+            return 'error', f"Ordner '{folder}' konnte nicht verifiziert werden."
+        except NextcloudAuthError as e:
+            return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
+        except NextcloudError as e:
+            return 'error', f"Ordner konnte nicht angelegt werden: {e}"
+        finally:
+            client.close()
+
+    def route_create_folder(self, handler, user, token, query, form) -> None:
+        """AJAX-Endpunkt: legt den eingegebenen Nextcloud-Ordner an, falls er fehlt.
+
+        JSON-Antwort wie bei check-folder: ``{"status": "created"|"already_exists"|
+        "auth_error"|"error", "exists": bool, "message": str}``.
+        """
+        if not self.check_csrf(user, token, form):
+            self.send_json(handler, 403, {'status': 'error', 'message': 'Ungültiges CSRF-Token.'})
+            return
+        base_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        username = (form.get('nextcloud_username') or '').strip()
+        password = form.get('nextcloud_password') or ''
+        folder = (form.get('watch_folder') or '').strip()
+        base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
+        if not base_url or not username or not password or not folder:
+            self.send_json(handler, 200, {
+                'status': 'error', 'exists': False,
+                'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
+            })
+            return
+        status, message = self.create_remote_folder(base_url, username, password, folder)
+        logger.info("Ordner-Anlage durch '%s': %s -> %s", user['username'], folder, status)
+        self.send_json(handler, 200, {
+            'status': status,
+            'exists': status in ('created', 'already_exists'),
+            'message': message,
+        })
 
     def route_check_folder(self, handler, user, token, query, form) -> None:
         """AJAX-Endpunkt: prüft live, ob der eingegebene Nextcloud-Ordner existiert.
@@ -819,6 +1180,8 @@ class WebApp:
         username = (form.get('nextcloud_username') or '').strip()
         password = form.get('nextcloud_password') or ''
         folder = (form.get('watch_folder') or '').strip()
+        # Systemweite URL-Sperre serverseitig erzwingen
+        base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
@@ -926,7 +1289,7 @@ class WebApp:
             self.send_html(handler, 400, self.page('Benutzer anlegen', content, user))
             return
         logger.info("Benutzer '%s' (ID %s, Rolle %s) von '%s' angelegt.", username, uid, role, user['username'])
-        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{username}' angelegt."))
+        self.redirect(handler, '/users?notice=' + (f"Benutzer '{username}' angelegt."))
 
     def route_user_edit_get(self, handler, user, token, query, form, target_id: str) -> None:
         if not self._require_admin(handler, user):
@@ -962,7 +1325,7 @@ class WebApp:
             self.send_html(handler, 400, self.page('Benutzer bearbeiten', content, user))
             return
         logger.info("Benutzer '%s' (ID %s) von '%s' aktualisiert.", target['username'], target['id'], user['username'])
-        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{target['username']}' gespeichert."))
+        self.redirect(handler, '/users?notice=' + (f"Benutzer '{target['username']}' gespeichert."))
 
     def route_user_delete(self, handler, user, token, query, form, target_id: str) -> None:
         if not self._require_admin(handler, user):
@@ -975,14 +1338,14 @@ class WebApp:
             self.redirect(handler, '/users')
             return
         if target['id'] == user['id']:
-            self.redirect(handler, '/users?notice=' + esc('Du kannst dich nicht selbst l\u00f6schen.'))
+            self.redirect(handler, '/users?notice=' + ('Du kannst dich nicht selbst l\u00f6schen.'))
             return
         if target['role'] == 'admin' and self.db.count_admins() <= 1:
-            self.redirect(handler, '/users?notice=' + esc('Der letzte Admin kann nicht gel\u00f6scht werden.'))
+            self.redirect(handler, '/users?notice=' + ('Der letzte Admin kann nicht gel\u00f6scht werden.'))
             return
         self.db.delete_user(target['id'])
         logger.info("Benutzer '%s' (ID %s) von '%s' gel\u00f6scht.", target['username'], target['id'], user['username'])
-        self.redirect(handler, '/users?notice=' + esc(f"Benutzer '{target['username']}' gel\u00f6scht."))
+        self.redirect(handler, '/users?notice=' + (f"Benutzer '{target['username']}' gel\u00f6scht."))
 
     # ------------------------------------------------------------------
     # Routen: Logs
@@ -1019,6 +1382,80 @@ class WebApp:
 </div>"""
         self.send_html(handler, 200, self.page('Logs', content, user))
 
+
+    def route_test_connection(self, handler, user, token, query, form) -> None:
+        """AJAX-Endpunkt: testet Paperless- und Nextcloud-Verbindung mit den eingegebenen Daten.
+
+        Antwortet mit JSON: ``{"paperless": {"ok": bool, "message": str},
+        "nextcloud": {...}, "watch_folder": {...}}`` — inkl. konkreter Fehlerursache
+        (Auth vs. Erreichbarkeit vs. fehlender Ordner). Passwörter werden nicht zurückgegeben.
+        """
+        if not self.check_csrf(user, token, form):
+            self.send_json(handler, 403, {'error': 'Ungültiges CSRF-Token.'})
+            return
+        p_url = (form.get('paperless_base_url') or '').strip().rstrip('/')
+        p_token = form.get('paperless_token') or ''
+        n_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        # Systemweite URL-Sperre serverseitig erzwingen
+        locked = self.apply_locked_urls({'paperless_base_url': p_url, 'nextcloud_base_url': n_url})
+        p_url, n_url = locked['paperless_base_url'], locked['nextcloud_base_url']
+        n_user = (form.get('nextcloud_username') or '').strip()
+        n_pass = form.get('nextcloud_password') or ''
+        folder = (form.get('watch_folder') or '').strip()
+
+        result: dict = {'paperless': {}, 'nextcloud': {}, 'watch_folder': {}}
+
+        # --- Paperless testen ---
+        if not p_url or not p_token:
+            result['paperless'] = {'ok': False, 'message': 'Basis-URL und API-Token fehlen.'}
+        elif not re.match(r'^https?://', p_url):
+            result['paperless'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+        else:
+            client = PaperlessClient(base_url=p_url, token=p_token, timeout=8)
+            try:
+                client.check_connection()
+                result['paperless'] = {'ok': True, 'message': f'Verbindung zu {p_url} erfolgreich (Token gültig).'}
+            except PaperlessAuthError:
+                result['paperless'] = {'ok': False,
+                                       'message': 'Authentifizierung fehlgeschlagen — API-Token ist ungültig oder abgelaufen.'}
+            except PaperlessError as e:
+                result['paperless'] = {'ok': False,
+                                       'message': f'Nicht erreichbar: {e}'}
+            finally:
+                client.close()
+
+        # --- Nextcloud testen ---
+        if not n_url or not n_user or not n_pass:
+            result['nextcloud'] = {'ok': False, 'message': 'Basis-URL, Benutzername und App-Passwort fehlen.'}
+        elif not re.match(r'^https?://', n_url):
+            result['nextcloud'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+        else:
+            client = NextcloudClient(base_url=n_url, username=n_user, password=n_pass,
+                                     watch_folder=normalize_watch_folder(folder), timeout=8)
+            try:
+                client.check_connection()
+                result['nextcloud'] = {'ok': True, 'message': f'Verbindung zu {n_url} erfolgreich (Anmeldung OK).'}
+            except NextcloudAuthError:
+                result['nextcloud'] = {'ok': False,
+                                       'message': 'Anmeldung fehlgeschlagen — Benutzername oder App-Passwort ist falsch.'}
+            except NextcloudError as e:
+                result['nextcloud'] = {'ok': False,
+                                       'message': f'Nicht erreichbar oder Ordner nicht lesbar: {e}'}
+            finally:
+                client.close()
+
+        # --- Watch-Ordner separat prüfen (nur wenn Nextcloud-Grundlagen ok) ---
+        if n_url and n_user and n_pass and folder and re.match(r'^https?://', n_url):
+            fstatus, fmessage = self.check_folder_exists(n_url, n_user, n_pass, folder)
+            result['watch_folder'] = {'ok': fstatus == 'ok', 'status': fstatus, 'message': fmessage}
+        else:
+            result['watch_folder'] = {'ok': False, 'status': 'skipped',
+                                      'message': 'Nicht geprüft (Nextcloud-Zugangsdaten fehlen).'}
+
+        logger.info("Verbindungstest durch '%s': paperless=%s, nextcloud=%s, ordner=%s",
+                    user['username'], result['paperless'].get('ok'),
+                    result['nextcloud'].get('ok'), result['watch_folder'].get('status'))
+        self.send_json(handler, 200, result)
 
     # ------------------------------------------------------------------
     # Routen: Sync-Verlauf
@@ -1090,14 +1527,14 @@ class WebApp:
             self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
             return
         if self.db.get_running_run(conn['id']) is not None:
-            self.redirect(handler, '/?notice=' + esc('Für diesen Connector läuft bereits eine Synchronisation.'))
+            self.redirect(handler, '/?notice=' + ('Für diesen Connector läuft bereits eine Synchronisation.'))
             return
         run_id = self.db.create_sync_run(conn['id'], conn['user_id'], trigger='webapp')
         logger.info("Sync-Lauf %s für Connector '%s' (ID %s) von '%s' gestartet.",
                     run_id, conn['name'], conn['id'], user['username'])
         thread = threading.Thread(target=self._run_sync, args=(run_id, conn), daemon=True)
         thread.start()
-        self.redirect(handler, '/syncs?notice=' + esc('Synchronisation gestartet (siehe Sync-Verlauf).'))
+        self.redirect(handler, '/syncs?notice=' + ('Synchronisation gestartet (siehe Sync-Verlauf).'))
 
     def route_syncs(self, handler, user, token, query, form) -> None:
         """Zeigt den Sync-Verlauf — Benutzer sehen nur ihre eigenen Läufe, Admins alle."""
@@ -1168,57 +1605,129 @@ class WebApp:
 
     MAX_CONFIG_SIZE = 1_000_000  # 1 MB Schutz gegen riesige Uploads
 
+    def _config_form_html(self, config: dict, csrf: str) -> str:
+        """Rendert das strukturierte Konfigurationsformular (Sektionen mit benannten Feldern)."""
+        cards = []
+        for section, title, fields in CONFIG_SCHEMA:
+            rows = []
+            for field, label, ftype, default in fields:
+                name = f'{section}.{field}'
+                value = _config_value(config, section, field, default)
+                fid = f'f_{section}_{field}'
+                if ftype == 'checkbox':
+                    checked = ' checked' if value is True else ''
+                    rows.append(
+                        f'<label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">'
+                        f'<input type="checkbox" id="{fid}" name="{esc(name)}"{checked}> {esc(label)}</label>')
+                elif ftype == 'select':
+                    options = ''.join(
+                        f'<option value="{l}"{" selected" if str(value) == l else ""}>{l}</option>'
+                        for l in LOG_LEVELS)
+                    rows.append(
+                        f'<label for="{fid}">{esc(label)}</label>'
+                        f'<select id="{fid}" name="{esc(name)}" style="width:auto">{options}</select>')
+                elif ftype == 'number':
+                    rows.append(
+                        f'<label for="{fid}">{esc(label)}</label>'
+                        f'<input type="number" id="{fid}" name="{esc(name)}" value="{esc(value)}" style="width:8rem">')
+                elif ftype == 'password':
+                    rows.append(
+                        f'<label for="{fid}">{esc(label)}</label>'
+                        f'<input type="password" id="{fid}" name="{esc(name)}" value="{esc(value)}" autocomplete="off">')
+                else:
+                    rows.append(
+                        f'<label for="{fid}">{esc(label)}</label>'
+                        f'<input type="text" id="{fid}" name="{esc(name)}" value="{esc(value)}">')
+            cards.append(
+                f'<div class="card"><h2>{esc(title)}</h2>{"".join(rows)}</div>')
+        return ''.join(cards)
+
     def route_config_get(self, handler, user, token, query, form) -> None:
-        """Zeigt die systemweite config.yaml zum Editieren an (nur Admins)."""
+        """Zeigt die systemweite config.yaml als strukturiertes Formular an (nur Admins)."""
         if not self._require_admin(handler, user):
             return
         notice = query.get('notice', '')
         error = query.get('error', '')
         path = self.config_path
-        content = ''
+        config: dict = {}
+        raw_yaml = ''
         exists = os.path.exists(path)
         if exists:
             with open(path, 'r', encoding='utf-8') as f:
-                content = f.read()
+                raw_yaml = f.read()
+            try:
+                parsed = yaml.safe_load(raw_yaml)
+                if isinstance(parsed, dict):
+                    config = parsed
+            except yaml.YAMLError:
+                config = {}
         status_note = (f'Datei: <code>{esc(path)}</code>'
                        + ('' if exists else ' <span class="muted">(existiert noch nicht, wird beim Speichern angelegt)</span>'))
         body = f"""
 <div class="card">
 <h1>Konfiguration (config.yaml)</h1>
 <p class="muted">Systemweite Konfiguration für <code>watch</code>/<code>sync</code>/<code>test</code> und die WebApp. {status_note}</p>
+</div>
 <form method="post" action="/config">
 <input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
-<textarea id="config_content" name="content" rows="28"
-  style="width:100%;font-family:'SFMono-Regular',Consolas,monospace;font-size:0.85rem">{esc(content)}</textarea>
-<p class="muted">Beim Speichern wird geprüft, ob die Datei gültiges YAML (Dictionary) ist.</p>
+{self._config_form_html(config, csrf_token(self.secret, token))}
+<div class="card">
 <button type="submit">Speichern</button>
-</form>
-</div>"""
+</div>
+<details class="card"><summary>Rohes YAML anzeigen (nur lesen)</summary>
+<pre style="white-space:pre-wrap;font-size:0.8rem">{esc(raw_yaml)}</pre></details>
+</form>"""
         self.send_html(handler, 200, self.page('Konfiguration', body, user, notice=notice, error=error))
 
     def route_config_post(self, handler, user, token, query, form) -> None:
-        """Speichert die config.yaml (nur Admins, CSRF, YAML-Validierung, atomar)."""
+        """Speichert die config.yaml aus dem strukturierten Formular (nur Admins, CSRF, atomar)."""
         if not self._require_admin(handler, user):
             return
         if not self.check_csrf(user, token, form):
             self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ungültiges CSRF-Token.</p></div>', user))
             return
-        content = form.get('content', '')
-        if len(content.encode('utf-8')) > self.MAX_CONFIG_SIZE:
-            self.redirect(handler, '/config?error=' + esc('Datei zu groß (max. 1 MB).'))
-            return
-        # Validieren: muss gültiges YAML-Dictionary sein
-        try:
-            parsed = yaml.safe_load(content)
-        except yaml.YAMLError as e:
-            logger.warning("Admin '%s': config.yaml abgelehnt (ungültiges YAML): %s", user['username'], e)
-            self.redirect(handler, '/config?error=' + esc(f'Ungültiges YAML: {e}'))
-            return
-        if parsed is not None and not isinstance(parsed, dict):
-            self.redirect(handler, '/config?error=' + esc('Die Konfiguration muss ein YAML-Dictionary sein.'))
-            return
-        # Atomar schreiben (tempäre Datei + rename), damit nie eine halbe Datei entsteht
         path = self.config_path
+
+        # Bestehende Datei laden (unbekannte Schlüssel bleiben erhalten)
+        existing: dict = {}
+        if os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    parsed = yaml.safe_load(f)
+                if isinstance(parsed, dict):
+                    existing = parsed
+            except yaml.YAMLError as e:
+                self.redirect(handler, '/config?error=' + (f'Bestehende Datei ist ungültiges YAML: {e}'))
+                return
+
+        new_config, errors = _parse_config_form(form)
+        if errors:
+            self.redirect(handler, '/config?error=' + (' | '.join(errors)))
+            return
+
+        # Formularwerte in die bestehende Struktur mergen
+        merged = dict(existing)
+        for section, sec in new_config.items():
+            if isinstance(merged.get(section), dict):
+                merged[section].update(sec)
+            else:
+                merged[section] = sec
+
+        # Validieren: muss serialisierbares YAML-Dictionary sein
+        try:
+            content = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
+            check = yaml.safe_load(content)
+        except yaml.YAMLError as e:
+            self.redirect(handler, '/config?error=' + (f'Ungültiges YAML: {e}'))
+            return
+        if not isinstance(check, dict):
+            self.redirect(handler, '/config?error=' + ('Die Konfiguration muss ein YAML-Dictionary sein.'))
+            return
+        if len(content.encode('utf-8')) > self.MAX_CONFIG_SIZE:
+            self.redirect(handler, '/config?error=' + ('Datei zu groß (max. 1 MB).'))
+            return
+
+        # Atomar schreiben (tempäre Datei + rename)
         try:
             dirname = os.path.dirname(os.path.abspath(path)) or '.'
             fd, tmp = tempfile.mkstemp(prefix='.config-', suffix='.yaml.tmp', dir=dirname)
@@ -1227,12 +1736,13 @@ class WebApp:
             os.replace(tmp, path)
         except OSError as e:
             logger.error("Admin '%s': Schreiben von %s fehlgeschlagen: %s", user['username'], path, e)
-            self.redirect(handler, '/config?error=' + esc(f'Schreiben fehlgeschlagen: {e}'))
+            self.redirect(handler, '/config?error=' + (f'Schreiben fehlgeschlagen: {e}'))
             return
         logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
-        # Änderungen an webapp.allowed_ips sofort übernehmen (ohne Neustart)
-        self.reload_allowed_ips()
-        self.redirect(handler, '/config?notice=' + esc('Konfiguration gespeichert.'))
+        # Änderungen sofort übernehmen (ohne Neustart): webapp.allowed_ips + URL-Sperre
+        self.reload_config_settings()
+
+        self.redirect(handler, '/config?notice=' + ('Konfiguration gespeichert.'))
 
 
 def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:

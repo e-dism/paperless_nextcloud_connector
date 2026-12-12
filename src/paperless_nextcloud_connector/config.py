@@ -102,9 +102,17 @@ class WebappConfig:
         allowed_ips: Optionale Allowlist von IP-Adressen/Netzwerken (CIDR),
             die auf die WebApp zugreifen d\u00fcrfen. Leer = keine Einschr\u00e4nkung.
             Beispiel: ``['127.0.0.1', '192.168.1.0/24']``.
+        lock_base_urls: Wenn ``True``, sind die Basis-URLs von Paperless und
+            Nextcloud systemweit vorgegeben (``paperless.base_url`` /
+            ``nextcloud.base_url``) und im Connector-Formular schreibgesch\u00fctzt.
+        paperless_base_url: Systemweite Paperless-Basis-URL (nur relevant bei lock_base_urls).
+        nextcloud_base_url: Systemweite Nextcloud-Basis-URL (nur relevant bei lock_base_urls).
     """
 
     allowed_ips: list[str] = field(default_factory=list)
+    lock_base_urls: bool = False
+    paperless_base_url: str = ""
+    nextcloud_base_url: str = ""
 
 
 @dataclass
@@ -351,7 +359,18 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
     if not isinstance(allowed_ips, list):
         raise ConfigError("'webapp.allowed_ips' muss eine Liste von IP-Adressen/Netzwerken sein.")
 
-    return WebappConfig(allowed_ips=[str(ip) for ip in allowed_ips])
+    def _base_url(section: str) -> str:
+        sec = raw_config.get(section)
+        if isinstance(sec, dict) and isinstance(sec.get('base_url'), str):
+            return sec['base_url'].rstrip('/')
+        return ''
+
+    return WebappConfig(
+        allowed_ips=[str(ip) for ip in allowed_ips],
+        lock_base_urls=bool(data.get('lock_base_urls', False)),
+        paperless_base_url=_base_url('paperless'),
+        nextcloud_base_url=_base_url('nextcloud'),
+    )
 
 
 def create_example_config(path: str | Path = "config.example.yaml") -> None:
