@@ -848,6 +848,8 @@ class WebApp:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
             return 'error', f"Nextcloud nicht erreichbar: {e}"
+        finally:
+            client.close()
 
 
     def can_manage_connector(self, user_dict: dict, conn: dict) -> bool:
@@ -1134,6 +1136,8 @@ class WebApp:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
             return 'error', f"Ordner konnte nicht angelegt werden: {e}"
+        finally:
+            client.close()
 
     def route_create_folder(self, handler, user, token, query, form) -> None:
         """AJAX-Endpunkt: legt den eingegebenen Nextcloud-Ordner an, falls er fehlt.
@@ -1437,6 +1441,8 @@ class WebApp:
             except NextcloudError as e:
                 result['nextcloud'] = {'ok': False,
                                        'message': f'Nicht erreichbar oder Ordner nicht lesbar: {e}'}
+            finally:
+                client.close()
 
         # --- Watch-Ordner separat prüfen (nur wenn Nextcloud-Grundlagen ok) ---
         if n_url and n_user and n_pass and folder and re.match(r'^https?://', n_url):

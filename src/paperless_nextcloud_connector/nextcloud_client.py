@@ -344,6 +344,13 @@ class NextcloudClient:
         except Exception:
             return False
 
+    def close(self) -> None:
+        """Schließt die HTTP-Session des WebDAV-Clients und gibt Ressourcen frei."""
+        try:
+            self._client.session.close()
+        except Exception:
+            pass
+
     def get_file_info(self, remote_path: str) -> dict[str, Any] | None:
         """Ruft Metadaten einer Datei ab.
 

@@ -117,6 +117,7 @@ class SyncManager:
     def close(self) -> None:
         """Beendet alle Verbindungen und gibt Ressourcen frei."""
         self.paperless.close()
+        self.nextcloud.close()
         logger.debug("SyncManager geschlossen.")
 
     def _is_allowed_file(self, file_name: str) -> bool:
