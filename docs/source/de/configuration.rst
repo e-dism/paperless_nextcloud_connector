@@ -178,6 +178,10 @@ und wird nur von ``serve`` ausgewertet — ``watch``/``sync``/``test`` ignoriere
      - list[string]
      - Erlaubte IP-Adressen/Netzwerke (CIDR) für den Zugriff auf die WebApp.
        Leer = keine IP-Einschränkung. Beispiele: ``["127.0.0.1", "192.168.1.0/24", "::1"]``
+   * - ``lock_base_urls``
+     - boolean
+     - Basis-URLs systemweit festlegen (Standard: false). Im Connector-Formular
+       werden paperless.base_url / nextcloud.base_url dann schreibgeschützt angezeigt.
 
 Umgebungsvariablen
 ==================

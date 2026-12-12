@@ -117,6 +117,21 @@ Clients that are not allowed receive ``403 - Access denied`` before any other
 processing takes place. Without ``allowed_ips`` there is no IP restriction
 (access is then controlled via the bound host ``--host``).
 
+System-wide base URLs (URL lock)
+================================
+
+Admins can enable the checkbox **"Lock base URLs system-wide"**
+(`webapp.lock_base_urls: true`) in the `config.yaml` (tab **Configuration**,
+section *WebApp*). When set, `paperless.base_url` and `nextcloud.base_url`
+apply system-wide:
+
+- In the connector form (create **and** edit) both addresses are still
+  **displayed** but **read-only** (disabled) with the note
+  "Set system-wide — not editable"
+- Server-side, submitted URL values are ignored and replaced by the system-wide
+  addresses (also in the connection test and live folder check)
+- Without the checkbox the fields remain freely editable
+
 The allowlist is also configurable directly via the web app: admins edit the
 ``config.yaml`` in the **Configuration** tab — changes to
 ``webapp.allowed_ips`` are reloaded immediately on save and take effect

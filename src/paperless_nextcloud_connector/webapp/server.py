@@ -34,6 +34,7 @@ from ..config import (
     NextcloudConfig,
     PaperlessConfig,
     SyncConfig,
+    WebappConfig,
     load_webapp_config,
 )
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
@@ -325,6 +326,7 @@ CONFIG_SCHEMA = [
     ]),
     ('webapp', 'WebApp (nur Befehl serve)', [
         ('allowed_ips', 'Erlaubte IPs/Netzwerke (kommagetrennt, leer = keine Einschränkung)', 'list', ''),
+        ('lock_base_urls', 'Basis-URLs systemweit festlegen (paperless.base_url / nextcloud.base_url im Connector-Formular schreibgeschützt)', 'checkbox', False),
     ]),
 ]
 
@@ -417,6 +419,8 @@ class WebApp:
         self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._allowed_raw: list[str] = []
         self.set_allowed_ips(allowed_ips or [])
+        self.webapp_config = WebappConfig(allowed_ips=self.allowed_ips)
+        self.reload_config_settings()
 
     def set_allowed_ips(self, allowed_ips: list[str]) -> None:
         """Setzt die IP-Allowlist und parst die Einträge (CIDR oder einzelne IP).
@@ -431,6 +435,45 @@ class WebApp:
                 self._allowed_networks.append(ipaddress.ip_network(entry, strict=False))
             except ValueError:
                 self._allowed_raw.append(entry)
+
+    def reload_config_settings(self) -> None:
+        """Lädt webapp-Einstellungen (Allowlist, URL-Sperre, systemweite Basis-URLs) aus der config.yaml neu."""
+        try:
+            cfg = load_webapp_config(self.config_path)
+        except ConfigError as e:
+            logger.warning("Neuladen der WebApp-Einstellungen aus %s fehlgeschlagen: %s",
+                           self.config_path, e)
+            return
+        self.webapp_config = cfg
+        self.set_allowed_ips(cfg.allowed_ips)
+        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s",
+                    self.config_path, ', '.join(cfg.allowed_ips) or '(leer)',
+                    cfg.lock_base_urls)
+
+    @property
+    def base_urls_locked(self) -> bool:
+        """True, wenn die Basis-URLs systemweit vorgegeben sind."""
+        return bool(self.webapp_config.lock_base_urls)
+
+    @property
+    def locked_paperless_url(self) -> str:
+        return self.webapp_config.paperless_base_url if self.base_urls_locked else ''
+
+    @property
+    def locked_nextcloud_url(self) -> str:
+        return self.webapp_config.nextcloud_base_url if self.base_urls_locked else ''
+
+    def apply_locked_urls(self, values: dict) -> dict:
+        """Erzwingt die systemweiten Basis-URLs in einem Formular-Dict (serverseitig).
+
+        Greift nur, wenn die Sperre aktiv ist UND eine systemweite URL konfiguriert ist.
+        """
+        if self.base_urls_locked:
+            if self.locked_paperless_url:
+                values['paperless_base_url'] = self.locked_paperless_url
+            if self.locked_nextcloud_url:
+                values['nextcloud_base_url'] = self.locked_nextcloud_url
+        return values
 
     def reload_allowed_ips(self) -> None:
         """Lädt die IP-Allowlist aus der config.yaml neu (z.B. nach Änderung über /config).
@@ -540,7 +583,7 @@ class WebApp:
 
     def _connector_form(self, action: str, csrf: str, conn: dict | None,
                         users: list | None, selected_user_id: int | None,
-                        error: str = '') -> str:
+                        error: str = '', locked_urls: tuple[str, str] | None = None) -> str:
         """Rendert das Connector-Formular (anlegen/bearbeiten)."""
         c = conn or {}
         raw_tags = c.get('paperless_tags', '')
@@ -553,6 +596,16 @@ class WebApp:
                 tags_value = raw_tags
         else:
             tags_value = ', '.join(connector_tags(c)) if c else ''
+        # Systemweite URL-Sperre: Felder schreibgeschützt, Wert = systemweite URL
+        locked_paperless, locked_nextcloud = locked_urls if locked_urls else ('', '')
+        paperless_value = locked_paperless or c.get('paperless_base_url', '')
+        nextcloud_value = locked_nextcloud or c.get('nextcloud_base_url', '')
+        paperless_lock_attr = 'disabled' if locked_paperless else ''
+        nextcloud_lock_attr = 'disabled' if locked_nextcloud else ''
+        paperless_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+                               if locked_paperless else '')
+        nextcloud_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+                               if locked_nextcloud else '')
         if users is not None:
             options = ''.join(
                 f'<option value="{u["id"]}"{" selected" if u["id"] == selected_user_id else ""}>'
@@ -575,8 +628,9 @@ class WebApp:
 <input type="text" id="name" name="name" required value="{esc(c.get('name', ''))}">
 <h2>Paperless-ngx</h2>
 <label for="paperless_base_url">Basis-URL</label>
-<input type="url" id="paperless_base_url" name="paperless_base_url" required
-       placeholder="https://paperless.example.com" value="{esc(c.get('paperless_base_url', ''))}">
+<input type="url" id="paperless_base_url" name="paperless_base_url" required {paperless_lock_attr}
+       placeholder="https://paperless.example.com" value="{esc(paperless_value)}">
+{paperless_lock_note}
 <label for="paperless_token">API-Token <button type="button" class="hint-btn" data-modal="modal-paperless-token" title="Wie erstelle ich einen API-Token?">?</button></label>
 <input type="password" id="paperless_token" name="paperless_token" {'' if c else 'required'}
        value="{esc(c.get('paperless_token', '')) if c else ''}" autocomplete="off">
@@ -585,8 +639,9 @@ class WebApp:
        placeholder="z.B. Nextcloud-Sync, Rechnung" value="{esc(tags_value)}">
 <h2>Nextcloud</h2>
 <label for="nextcloud_base_url">Basis-URL</label>
-<input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required
-       placeholder="https://cloud.example.com" value="{esc(c.get('nextcloud_base_url', ''))}">
+<input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required {nextcloud_lock_attr}
+       placeholder="https://cloud.example.com" value="{esc(nextcloud_value)}">
+{nextcloud_lock_note}
 <label for="nextcloud_username">Benutzername</label>
 <input type="text" id="nextcloud_username" name="nextcloud_username" required
        value="{esc(c.get('nextcloud_username', ''))}">
@@ -868,7 +923,7 @@ class WebApp:
         users = self.db.list_users() if user['role'] == 'admin' else None
         selected = user['id']
         content = self._connector_form('/connectors/new', csrf_token(self.secret, token),
-                                       None, users, selected)
+                                       None, users, selected, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
         self.send_html(handler, 200, self.page('Connector anlegen', content, user))
 
     def route_connector_new_post(self, handler, user, token, query, form) -> None:
@@ -885,6 +940,10 @@ class WebApp:
         else:
             owner_id = user['id']
         data, errors = self._connector_form_data(form)
+        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
+        data = self.apply_locked_urls(data)
+        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
+        data = self.apply_locked_urls(data)
         if not errors:
             # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
             fstatus, fmessage = self.check_folder_exists(
@@ -901,7 +960,7 @@ class WebApp:
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
                 self._connector_form('/connectors/new', csrf_token(self.secret, token),
                                      {**form, 'paperless_tags': form.get('paperless_tags', '')},
-                                     users, owner_id)
+                                     users, owner_id, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
             self.send_html(handler, 400, self.page('Connector anlegen', content, user))
             return
         conn_id = self.db.create_connector(
@@ -936,7 +995,7 @@ class WebApp:
             self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
             return
         content = self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
-                                       conn, None, user['id'])
+                                       conn, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
         self.send_html(handler, 200, self.page('Connector bearbeiten', content, user))
 
     def route_connector_edit_post(self, handler, user, token, query, form, conn_id: str) -> None:
@@ -970,7 +1029,7 @@ class WebApp:
             merged = {**conn, **form}
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
                 self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
-                                     merged, None, user['id'])
+                                     merged, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
             self.send_html(handler, 400, self.page('Connector bearbeiten', content, user))
             return
         self.db.update_connector(
@@ -1012,6 +1071,8 @@ class WebApp:
         username = (form.get('nextcloud_username') or '').strip()
         password = form.get('nextcloud_password') or ''
         folder = (form.get('watch_folder') or '').strip()
+        # Systemweite URL-Sperre serverseitig erzwingen
+        base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
@@ -1226,6 +1287,9 @@ class WebApp:
         p_url = (form.get('paperless_base_url') or '').strip().rstrip('/')
         p_token = form.get('paperless_token') or ''
         n_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        # Systemweite URL-Sperre serverseitig erzwingen
+        locked = self.apply_locked_urls({'paperless_base_url': p_url, 'nextcloud_base_url': n_url})
+        p_url, n_url = locked['paperless_base_url'], locked['nextcloud_base_url']
         n_user = (form.get('nextcloud_username') or '').strip()
         n_pass = form.get('nextcloud_password') or ''
         folder = (form.get('watch_folder') or '').strip()
@@ -1564,8 +1628,9 @@ class WebApp:
             self.redirect(handler, '/config?error=' + (f'Schreiben fehlgeschlagen: {e}'))
             return
         logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
-        # Änderungen an webapp.allowed_ips sofort übernehmen (ohne Neustart)
-        self.reload_allowed_ips()
+        # Änderungen sofort übernehmen (ohne Neustart): webapp.allowed_ips + URL-Sperre
+        self.reload_config_settings()
+
         self.redirect(handler, '/config?notice=' + ('Konfiguration gespeichert.'))
 
 

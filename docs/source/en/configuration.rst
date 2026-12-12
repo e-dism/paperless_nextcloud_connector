@@ -173,6 +173,10 @@ only evaluated by ``serve`` — ``watch``/``sync``/``test`` ignore it.
      - list[string]
      - Allowed IP addresses/networks (CIDR) for access to the web app.
        Empty = no IP restriction. Examples: ``["127.0.0.1", "192.168.1.0/24", "::1"]``
+   * - ``lock_base_urls``
+     - boolean
+     - Lock base URLs system-wide (default: false). In the connector form,
+       paperless.base_url / nextcloud.base_url are then shown read-only.
 
 Environment variables
 =====================

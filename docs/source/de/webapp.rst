@@ -121,6 +121,21 @@ irgendeine andere Verarbeitung stattfindet. Ohne ``allowed_ips`` gibt es
 keine IP-Einschränkung (der Zugriff ist dann über den gebundenen Host
 ``--host`` steuerbar).
 
+Systemweite Basis-URLs (URL-Sperre)
+====================================
+
+Admins können in der `config.yaml` (Tab **Konfiguration**, Sektion *WebApp*) die
+Checkbox **„Basis-URLs systemweit festlegen"** (`webapp.lock_base_urls: true`)
+aktivieren. Ist sie gesetzt, gelten `paperless.base_url` und `nextcloud.base_url`
+systemweit:
+
+- Im Connector-Formular (anlegen **und** bearbeiten) werden beide Adressen
+  **weiterhin angezeigt**, sind aber **schreibgeschützt** (disabled) mit dem
+  Hinweis „Systemweit vorgegeben — nicht änderbar"
+- Serverseitig werden übermittelte URL-Werte ignoriert und durch die systemweiten
+  Adressen ersetzt (auch bei Verbindungstest und Live-Ordnerprüfung)
+- Ohne die Checkbox bleiben die Felder frei editierbar
+
 Die Allowlist ist auch direkt über die WebApp konfigurierbar: Admins
 bearbeiten die ``config.yaml`` im Tab **Konfiguration** — Änderungen an
 ``webapp.allowed_ips`` werden beim Speichern sofort neu geladen und sind
