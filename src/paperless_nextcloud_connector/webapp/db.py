@@ -401,33 +401,44 @@ class Database:
                     (connector_id, status))
             return cur.fetchone()
 
-    def list_sync_runs(self, user_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
+    def list_sync_runs(self, user_id: int | None = None, limit: int = 100,
+                       connector_id: int | None = None,
+                       trigger: str | None = None,
+                       status: str | None = None) -> list[sqlite3.Row]:
         """Listet Sync-Läufe — für Benutzer nur die eigenen, für Admins alle.
 
         Args:
             user_id: Wenn gesetzt, nur Läufe dieses Benutzers (erzwungen für
                 Nicht-Admins in der WebApp); sonst alle.
             limit: Maximale Anzahl (neueste zuerst).
+            connector_id: Wenn gesetzt, nur Läufe dieses Connectors.
+            trigger: Wenn gesetzt, nur Läufe mit diesem Auslöser (z.B. 'auto', 'webapp').
+            status: Wenn gesetzt, nur Läufe mit diesem Status ('running', 'success', 'failed').
         """
         with self._lock:
-            if user_id is None:
-                cur = self._conn.execute(
-                    "SELECT r.*, c.name AS connector_name, u.username AS owner "
-                    "FROM sync_runs r "
-                    "JOIN connectors c ON c.id = r.connector_id "
-                    "JOIN users u ON u.id = r.user_id "
-                    "ORDER BY r.id DESC LIMIT ?",
-                    (limit,),
-                )
-            else:
-                cur = self._conn.execute(
-                    "SELECT r.*, c.name AS connector_name, u.username AS owner "
-                    "FROM sync_runs r "
-                    "JOIN connectors c ON c.id = r.connector_id "
-                    "JOIN users u ON u.id = r.user_id "
-                    "WHERE r.user_id = ? ORDER BY r.id DESC LIMIT ?",
-                    (user_id, limit),
-                )
+            where: list[str] = []
+            params: list = []
+            if user_id is not None:
+                where.append("r.user_id = ?")
+                params.append(user_id)
+            if connector_id is not None:
+                where.append("r.connector_id = ?")
+                params.append(connector_id)
+            if trigger:
+                where.append("r.trigger = ?")
+                params.append(trigger)
+            if status:
+                where.append("r.status = ?")
+                params.append(status)
+            where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+            cur = self._conn.execute(
+                "SELECT r.*, c.name AS connector_name, u.username AS owner "
+                "FROM sync_runs r "
+                "JOIN connectors c ON c.id = r.connector_id "
+                "JOIN users u ON u.id = r.user_id " + where_sql +
+                " ORDER BY r.id DESC LIMIT ?",
+                (*params, limit),
+            )
             return cur.fetchall()
 
 

@@ -69,6 +69,10 @@ header .user { color: #cfd8e3; font-size: 0.9rem; }
 main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
 .card { background: #fff; border-radius: 8px; padding: 1.25rem 1.5rem;
         margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+/* card-fit: Karte umschließt die Tabelle exakt (Überstand links == rechts durch gleiches padding) */
+.card-fit { width: fit-content; max-width: 100%; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
+.table-wrap table { width: max-content; min-width: 100%; }
 h1 { font-size: 1.4rem; margin-top: 0; }
 h2 { font-size: 1.1rem; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; }  /* separate: vermeidet 1px-Verschiebung des th-Hintergrunds bei collapse */
@@ -1739,7 +1743,20 @@ class WebApp:
         filter_user_id = user['id'] if not is_admin else None
         if is_admin and query.get('user', '').isdigit():
             filter_user_id = int(query['user'])
-        runs = self.db.list_sync_runs(user_id=filter_user_id)
+        # Filter aus den Query-Parametern (serverseitig ausgewertet und validiert)
+        f_connector = query.get('connector', '')
+        f_trigger = query.get('trigger', '')
+        f_status = query.get('status', '')
+        filter_connector_id = int(f_connector) if f_connector.isdigit() else None
+        filter_trigger = f_trigger if f_trigger in ('auto', 'webapp', 'cli') else None
+        filter_status = f_status if f_status in ('running', 'success', 'failed') else None
+        if not is_admin and filter_connector_id is not None:
+            # Nicht-Admins dürfen nur nach eigenen Connectoren filtern
+            own_ids = {c['id'] for c in self.db.list_connectors(user_id=user['id'])}
+            if filter_connector_id not in own_ids:
+                filter_connector_id = None
+        runs = self.db.list_sync_runs(user_id=filter_user_id, connector_id=filter_connector_id,
+                                      trigger=filter_trigger, status=filter_status)
 
         status_label = {'running': ('läuft', 'hint-warn'), 'success': ('erfolgreich', 'hint-ok'),
                         'failed': ('fehlgeschlagen', 'hint-err')}
@@ -1781,19 +1798,40 @@ class WebApp:
             if rows else
             '<p class="muted">Noch keine Synchronisationen. Starte eine über „Sync starten“ auf dem Dashboard.</p>'
         )
-        filter_html = ''
+        # Filter-Formular: Benutzer (nur Admins), Connector, Auslöser, Status
+        user_select = ''
         if is_admin:
             options = '<option value="">Alle Benutzer</option>' + ''.join(
                 f'<option value="{u["id"]}"{" selected" if query.get("user") == str(u["id"]) else ""}>'
                 f'{esc(u["username"])}</option>'
                 for u in self.db.list_users()
             )
-            filter_html = (f'<form method="get" action="/syncs" style="display:inline-flex;gap:0.5rem;align-items:center">'
-                           f'<label style="margin:0">Benutzer <select name="user" style="width:auto">{options}</select></label>'
-                           f'<button type="submit" style="margin-top:0" class="small">Filtern</button></form>')
-        content = (f'<div class="card"><h1>Sync-Verlauf</h1>{filter_html}'
+            user_select = (f'<label style="margin:0">Benutzer '
+                           f'<select name="user" style="width:auto">{options}</select></label>')
+        own_connectors = self.db.list_connectors() if is_admin else self.db.list_connectors(user_id=user['id'])
+        conn_options = '<option value="">Alle Connectoren</option>' + ''.join(
+            f'<option value="{c["id"]}"{" selected" if f_connector == str(c["id"]) else ""}>'
+            f'{esc(c["name"]) + (" (" + esc(c["owner"]) + ")") if is_admin else ""}</option>'
+            for c in own_connectors
+        )
+        trigger_options = '<option value="">Alle</option>' + ''.join(
+            f'<option value="{t}"{" selected" if f_trigger == t else ""}>{esc(lbl)}</option>'
+            for t, lbl in (('auto', 'automatisch'), ('webapp', 'manuell (WebApp)'), ('cli', 'CLI'))
+        )
+        status_options = '<option value="">Alle</option>' + ''.join(
+            f'<option value="{s}"{" selected" if f_status == s else ""}>{esc(lbl)}</option>'
+            for s, lbl in (('running', 'läuft'), ('success', 'erfolgreich'), ('failed', 'fehlgeschlagen'))
+        )
+        filter_html = (f'<form method="get" action="/syncs" style="display:inline-flex;gap:0.5rem;align-items:center;flex-wrap:wrap">'
+                       + user_select +
+                       f'<label style="margin:0">Connector <select name="connector" style="width:auto">{conn_options}</select></label>'
+                       f'<label style="margin:0">Auslöser <select name="trigger" style="width:auto">{trigger_options}</select></label>'
+                       f'<label style="margin:0">Status <select name="status" style="width:auto">{status_options}</select></label>'
+                       f'<button type="submit" style="margin-top:0" class="small">Filtern</button>'
+                       f'<a class="btn secondary small" href="/syncs">Zurücksetzen</a></form>')
+        content = (f'<div class="card card-fit"><h1>Sync-Verlauf</h1>{filter_html}'
                    f'<p class="muted">{"Alle Synchronisationen aller Benutzer." if is_admin and filter_user_id is None else "Nur deine eigenen Synchronisationen."} Neueste zuerst.</p>'
-                   f'{table}</div>')
+                   f'<div class="table-wrap">{table}</div></div>')
         self.send_html(handler, 200, self.page('Sync-Verlauf', content, user, notice=notice))
 
     # ------------------------------------------------------------------
