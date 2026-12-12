@@ -42,8 +42,9 @@ Funktionen
   mit den eingegebenen Daten und nennt bei Fehlern die konkrete Ursache (Auth, Erreichbarkeit, fehlender Ordner)
 - **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt
   per WebDAV geprüft, ob der Ordner existiert (grün = existiert, rot = existiert
-  nicht, gelb = Prüfung nicht möglich). Beim Speichern wird der Ordner erneut
-  serverseitig geprüft; ein nicht existierender Ordner wird abgelehnt
+  nicht, gelb = Prüfung nicht möglich). Fehlt der Ordner, bietet die Live-Prüfung
+  einen Button „Pfad jetzt anlegen" (legt ihn per MKCOL rekursiv in Nextcloud an);
+  beim Speichern wird ein fehlender Ordner automatisch angelegt statt abgelehnt
 - **Log-Einsicht**: Ringpuffer der Anwendungslogs mit Filter nach Level und
   Suchtext
 - **Sync-Verlauf** (Tab „Sync-Verlauf“): Jeder Benutzer sieht ausschließlich

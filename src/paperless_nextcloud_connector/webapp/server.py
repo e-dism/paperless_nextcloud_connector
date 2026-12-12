@@ -218,7 +218,34 @@ CONNECTOR_FORM_JS = """
       if (d.status === 'ok' && d.exists) {
         setHint('✓ Ordner existiert in Nextcloud', 'hint-ok');
       } else if (d.status === 'not_found') {
-        setHint('✗ Ordner existiert nicht in Nextcloud', 'hint-err');
+        hint.innerHTML = '✗ Ordner existiert nicht in Nextcloud &nbsp;'
+          + '<button type="button" id="create-folder-btn" class="small">Pfad jetzt anlegen</button>';
+        hint.className = 'hint-err';
+        var cbtn = document.getElementById('create-folder-btn');
+        if (cbtn) cbtn.addEventListener('click', function () {
+          var csrf = form.querySelector('input[name="csrf"]').value;
+          var body = new URLSearchParams({
+            csrf: csrf,
+            nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
+            nextcloud_username: document.getElementById('nextcloud_username').value,
+            nextcloud_password: document.getElementById('nextcloud_password').value,
+            watch_folder: folder.value
+          });
+          setHint('Lege Ordner an ...', 'muted');
+          fetch('/api/nextcloud/create-folder', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body.toString()
+          }).then(function (r) { return r.json(); }).then(function (d2) {
+            if (d2.exists) {
+              setHint('✓ ' + d2.message, 'hint-ok');
+            } else {
+              setHint('✗ ' + d2.message, 'hint-err');
+            }
+          }).catch(function () {
+            setHint('✗ Anlegen fehlgeschlagen (Server nicht erreichbar)', 'hint-err');
+          });
+        });
       } else {
         setHint('Prüfung nicht möglich: ' + d.message, 'hint-warn');
       }
@@ -712,6 +739,7 @@ class WebApp:
             ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
             ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
             ('POST', r'^/api/nextcloud/check-folder$', self.route_check_folder, True),
+            ('POST', r'^/api/nextcloud/create-folder$', self.route_create_folder, True),
             ('POST', r'^/api/test-connection$', self.route_test_connection, True),
             ('GET', r'^/syncs$', self.route_syncs, True),
             ('POST', r'^/connectors/(\d+)/sync$', self.route_connector_sync, True),
@@ -950,7 +978,16 @@ class WebApp:
                 data['nextcloud_base_url'], data['nextcloud_username'],
                 data['nextcloud_password'], data['watch_folder'])
             if fstatus == 'not_found':
-                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+                # Ordner fehlt -> automatisch in Nextcloud anlegen
+                cstatus, cmessage = self.create_remote_folder(
+                    data['nextcloud_base_url'], data['nextcloud_username'],
+                    data['nextcloud_password'], data['watch_folder'])
+                if cstatus in ('created', 'already_exists'):
+                    logger.info("Ordner '%s' beim Anlegen automatisch erstellt (%s).",
+                                data['watch_folder'], cstatus)
+                else:
+                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
+                                  f"und konnte nicht angelegt werden: {cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -1020,7 +1057,16 @@ class WebApp:
                 data['nextcloud_base_url'], data['nextcloud_username'],
                 data['nextcloud_password'], data['watch_folder'])
             if fstatus == 'not_found':
-                errors.append(f"Nextcloud-Ordner existiert nicht: {fmessage}")
+                # Ordner fehlt -> automatisch in Nextcloud anlegen
+                cstatus, cmessage = self.create_remote_folder(
+                    data['nextcloud_base_url'], data['nextcloud_username'],
+                    data['nextcloud_password'], data['watch_folder'])
+                if cstatus in ('created', 'already_exists'):
+                    logger.info("Ordner '%s' beim Speichern automatisch erstellt (%s).",
+                                data['watch_folder'], cstatus)
+                else:
+                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
+                                  f"und konnte nicht angelegt werden: {cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -1057,6 +1103,61 @@ class WebApp:
         self.db.delete_connector(conn['id'])
         logger.info("Connector '%s' (ID %s) von '%s' gel\u00f6scht.", conn['name'], conn['id'], user['username'])
         self.redirect(handler, '/?notice=' + ('Connector gel\u00f6scht.'))
+
+    def create_remote_folder(self, base_url: str, username: str, password: str,
+                             folder: str, timeout: int = 8) -> tuple[str, str]:
+        """Legt einen Ordner in Nextcloud an, falls er fehlt.
+
+        Returns:
+            Status: ``'created'``, ``'already_exists'``, ``'auth_error'`` oder ``'error'``.
+        """
+        folder = normalize_watch_folder(folder)
+        client = NextcloudClient(
+            base_url=base_url.rstrip('/'),
+            username=username,
+            password=password,
+            watch_folder=folder,
+            timeout=timeout,
+        )
+        try:
+            if client.folder_exists(folder):
+                return 'already_exists', f"Ordner '{folder}' existiert bereits."
+            client.create_folder(folder)
+            if client.folder_exists(folder):
+                return 'created', f"Ordner '{folder}' wurde in Nextcloud angelegt."
+            return 'error', f"Ordner '{folder}' konnte nicht verifiziert werden."
+        except NextcloudAuthError as e:
+            return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
+        except NextcloudError as e:
+            return 'error', f"Ordner konnte nicht angelegt werden: {e}"
+
+    def route_create_folder(self, handler, user, token, query, form) -> None:
+        """AJAX-Endpunkt: legt den eingegebenen Nextcloud-Ordner an, falls er fehlt.
+
+        JSON-Antwort wie bei check-folder: ``{"status": "created"|"already_exists"|
+        "auth_error"|"error", "exists": bool, "message": str}``.
+        """
+        if not self.check_csrf(user, token, form):
+            self.send_json(handler, 403, {'status': 'error', 'message': 'Ungültiges CSRF-Token.'})
+            return
+        base_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        username = (form.get('nextcloud_username') or '').strip()
+        password = form.get('nextcloud_password') or ''
+        folder = (form.get('watch_folder') or '').strip()
+        base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
+        if not base_url or not username or not password or not folder:
+            self.send_json(handler, 200, {
+                'status': 'error', 'exists': False,
+                'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
+            })
+            return
+        status, message = self.create_remote_folder(base_url, username, password, folder)
+        logger.info("Ordner-Anlage durch '%s': %s -> %s", user['username'], folder, status)
+        self.send_json(handler, 200, {
+            'status': status,
+            'exists': status in ('created', 'already_exists'),
+            'message': message,
+        })
 
     def route_check_folder(self, handler, user, token, query, form) -> None:
         """AJAX-Endpunkt: prüft live, ob der eingegebene Nextcloud-Ordner existiert.

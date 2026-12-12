@@ -42,8 +42,9 @@ Features
   with the entered data and names the concrete cause on errors (auth, reachability, missing folder)
 - **Live folder check**: when entering the Nextcloud watch folder, it is
   checked directly via WebDAV whether the folder exists (green = exists,
-  red = does not exist, yellow = check not possible). On save, the folder is
-  checked again server-side; a non-existent folder is rejected
+  red = does not exist, yellow = check not possible). If the folder is missing, the live check
+  offers a "create path now" button (creates it via MKCOL, recursive, in Nextcloud);
+  on save, a missing folder is created automatically instead of being rejected
 - **Sync history** (tab "Sync history"): each user sees exclusively their
   own synchronisation runs (enforced server-side); admins see all runs
   including a user filter. A one-off sync can be triggered per connector via
