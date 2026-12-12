@@ -38,6 +38,7 @@ Funktionen
   und die Paperless-Tags selbst fest
 - **Hinweis-Popups**: „?“ neben API-Token und App-Passwort öffnet ein Popup mit Schritt-für-Schritt-Anleitung
   zum Erstellen des Tokens (Paperless-ngx) bzw. App-Passworts (Nextcloud)
+- **SSL-Prüfung pro Connector** (Checkbox „SSL-Zertifikat prüfen“): deaktivierbar bei selbstsignierten Zertifikaten; Fehlermeldungen unterscheiden jetzt SSL-/DNS-/Port-/Erreichbarkeits-Probleme
 - **Verbindung testen**: Button im Connector-Formular prüft Paperless, Nextcloud und den Watch-Ordner
   mit den eingegebenen Daten und nennt bei Fehlern die konkrete Ursache (Auth, Erreichbarkeit, fehlender Ordner)
 - **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt

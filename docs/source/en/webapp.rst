@@ -38,6 +38,7 @@ Features
   and search text
 - **Hint popups**: “?” next to API token and app password opens a popup with step-by-step
   instructions for creating the token (Paperless-ngx) or app password (Nextcloud)
+- **Per-connector SSL check** (checkbox "verify SSL certificate"): can be disabled for self-signed certificates; error messages now distinguish SSL / DNS / port / reachability issues
 - **Test connection**: button in the connector form checks Paperless, Nextcloud and the watch folder
   with the entered data and names the concrete cause on errors (auth, reachability, missing folder)
 - **Live folder check**: when entering the Nextcloud watch folder, it is
