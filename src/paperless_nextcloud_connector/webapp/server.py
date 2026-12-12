@@ -545,7 +545,12 @@ class WebApp:
         c = conn or {}
         raw_tags = c.get('paperless_tags', '')
         if isinstance(raw_tags, str):
-            tags_value = raw_tags
+            # DB-Zeile: paperless_tags ist ein JSON-String (z.B. '["A", "B"]') -> als Liste anzeigen
+            try:
+                parsed = json.loads(raw_tags)
+                tags_value = ', '.join(str(t) for t in parsed) if isinstance(parsed, list) else raw_tags
+            except (json.JSONDecodeError, TypeError):
+                tags_value = raw_tags
         else:
             tags_value = ', '.join(connector_tags(c)) if c else ''
         if users is not None:
