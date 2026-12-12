@@ -36,6 +36,10 @@ Funktionen
   - *Benutzer* können Connectoren nur für sich selbst anlegen und bearbeiten
 - **Eigene Einstellungen**: Jeder Benutzer legt seinen Nextcloud-Watch-Ordner
   und die Paperless-Tags selbst fest
+- **Hinweis-Popups**: „?“ neben API-Token und App-Passwort öffnet ein Popup mit Schritt-für-Schritt-Anleitung
+  zum Erstellen des Tokens (Paperless-ngx) bzw. App-Passworts (Nextcloud)
+- **Verbindung testen**: Button im Connector-Formular prüft Paperless, Nextcloud und den Watch-Ordner
+  mit den eingegebenen Daten und nennt bei Fehlern die konkrete Ursache (Auth, Erreichbarkeit, fehlender Ordner)
 - **Live-Ordnerprüfung**: Beim Eingeben des Nextcloud-Watch-Ordners wird direkt
   per WebDAV geprüft, ob der Ordner existiert (grün = existiert, rot = existiert
   nicht, gelb = Prüfung nicht möglich). Beim Speichern wird der Ordner erneut

@@ -36,6 +36,10 @@ Features
   and Paperless tags
 - **Log view**: ring buffer of the application logs with filter by level
   and search text
+- **Hint popups**: “?” next to API token and app password opens a popup with step-by-step
+  instructions for creating the token (Paperless-ngx) or app password (Nextcloud)
+- **Test connection**: button in the connector form checks Paperless, Nextcloud and the watch folder
+  with the entered data and names the concrete cause on errors (auth, reachability, missing folder)
 - **Live folder check**: when entering the Nextcloud watch folder, it is
   checked directly via WebDAV whether the folder exists (green = exists,
   red = does not exist, yellow = check not possible). On save, the folder is

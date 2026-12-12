@@ -37,6 +37,7 @@ from ..config import (
     load_webapp_config,
 )
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
+from ..paperless_client import PaperlessAuthError, PaperlessClient, PaperlessError
 from ..sync import SyncManager
 from .auth import (
     csrf_token,
@@ -99,6 +100,25 @@ code { background: #f0f2f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
 .hint-ok { color: #1b5e20; font-weight: 600; font-size: 0.85rem; }
 .hint-err { color: #c0392b; font-weight: 600; font-size: 0.85rem; }
 .hint-warn { color: #b06000; font-size: 0.85rem; }
+.hint-btn { display: inline-flex; align-items: center; justify-content: center;
+  width: 1.3rem; height: 1.3rem; border-radius: 50%; border: 1px solid #2c3e50;
+  background: #fff; color: #2c3e50; font-weight: 700; font-size: 0.8rem;
+  cursor: pointer; padding: 0; margin: 0; vertical-align: middle; }
+.hint-btn:hover { background: #2c3e50; color: #fff; }
+.modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+  z-index: 100; align-items: center; justify-content: center; }
+.modal-overlay.open { display: flex; }
+.modal { background: #fff; border-radius: 8px; max-width: 520px; width: 92%;
+  padding: 1.25rem 1.5rem; box-shadow: 0 8px 30px rgba(0,0,0,0.3); }
+.modal h3 { margin-top: 0; font-size: 1.05rem; }
+.modal ol { padding-left: 1.2rem; }
+.modal li { margin-bottom: 0.35rem; }
+.modal .close-btn { float: right; background: #7f8c9b; }
+.test-result { margin-top: 0.8rem; }
+.test-result .res-line { padding: 0.4rem 0.6rem; border-radius: 5px; margin-bottom: 0.3rem;
+  font-size: 0.88rem; }
+.test-result .res-ok { background: #e8f5e9; color: #1b5e20; }
+.test-result .res-err { background: #fdecea; color: #922b21; }
 """
 
 
@@ -131,6 +151,38 @@ def normalize_watch_folder(folder: str) -> str:
         return '/'
     return folder if folder.startswith('/') else '/' + folder
 
+
+# Popups mit Anleitungen zum Erstellen von API-Token bzw. App-Passwort (Connector-Formular).
+CONNECTOR_FORM_MODALS = """
+<div class="modal-overlay" id="modal-paperless-token">
+<div class="modal">
+<button type="button" class="close-btn small" data-close>&times; Schließen</button>
+<h3>API-Token in Paperless-ngx erstellen</h3>
+<ol>
+<li>In Paperless-ngx anmelden.</li>
+<li>Oben rechts auf den <strong>Profil-/Benutzernamen</strong> klicken.</li>
+<li><strong>„API-Authentifizierungstoken“</strong> (bzw. „Auth Tokens“) öffnen.</li>
+<li>Token <strong>generieren</strong> und in die Zwischenablage <strong>kopieren</strong>.</li>
+<li>Hier ins Feld <strong>„API-Token“</strong> einfügen.</li>
+</ol>
+<p class="muted">Der Token ist ein langes Secret — er wird nur für die Verbindung zu Paperless-ngx verwendet.</p>
+</div>
+</div>
+<div class="modal-overlay" id="modal-nextcloud-pass">
+<div class="modal">
+<button type="button" class="close-btn small" data-close>&times; Schließen</button>
+<h3>App-Passwort in Nextcloud erstellen</h3>
+<ol>
+<li>In Nextcloud anmelden.</li>
+<li>Oben rechts auf das <strong>Profilbild</strong> klicken → <strong>„Einstellungen“</strong>.</li>
+<li>Im Menü <strong>„Sicherheit“</strong> öffnen.</li>
+<li>Bereich <strong>„App-Passwörter“</strong> → neues App-Passwort erzeugen, z. B. <code>paperless-connector</code>.</li>
+<li>Das angezeigte Passwort <strong>kopieren</strong> und hier ins Feld <strong>„App-Passwort“</strong> einfügen.</li>
+</ol>
+<p class="muted">Wichtig: Das App-Passwort ist <strong>nicht</strong> Ihr normales Nextcloud-Login-Passwort.</p>
+</div>
+</div>
+"""
 
 # JavaScript für die Live-Prüfung des Nextcloud-Ordners im Connector-Formular.
 # Als eigene Konstante (kein f-String), damit die JS-Klammern nicht escapt werden müssen.
@@ -183,6 +235,62 @@ CONNECTOR_FORM_JS = """
     if (el) el.addEventListener('input', onInput);
   });
   check();
+
+  // Hinweis-Popups (Modal)
+  document.querySelectorAll('.hint-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var m = document.getElementById(btn.getAttribute('data-modal'));
+      if (m) m.classList.add('open');
+    });
+  });
+  document.querySelectorAll('.modal-overlay').forEach(function (ov) {
+    ov.addEventListener('click', function (e) { if (e.target === ov) ov.classList.remove('open'); });
+    ov.querySelectorAll('[data-close]').forEach(function (b) {
+      b.addEventListener('click', function () { ov.classList.remove('open'); });
+    });
+  });
+
+  // Verbindung testen
+  var testBtn = document.getElementById('test-connection-btn');
+  var testRes = document.getElementById('test-result');
+  if (testBtn) {
+    testBtn.addEventListener('click', function () {
+      var csrf = form.querySelector('input[name="csrf"]').value;
+      var body = new URLSearchParams({
+        csrf: csrf,
+        paperless_base_url: document.getElementById('paperless_base_url').value,
+        paperless_token: document.getElementById('paperless_token').value,
+        nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
+        nextcloud_username: document.getElementById('nextcloud_username').value,
+        nextcloud_password: document.getElementById('nextcloud_password').value,
+        watch_folder: folder.value
+      });
+      testBtn.disabled = true;
+      testRes.innerHTML = '<div class="res-line" style="background:#f0f2f5">Teste Verbindungen ...</div>';
+      fetch('/api/test-connection', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body.toString()
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        testBtn.disabled = false;
+        if (d.error) {
+          testRes.innerHTML = '<div class="res-line res-err">' + d.error + '</div>';
+          return;
+        }
+        var html = '';
+        [['Paperless-ngx', d.paperless], ['Nextcloud', d.nextcloud], ['Watch-Ordner', d.watch_folder]].forEach(function (pair) {
+          var label = pair[0], r = pair[1];
+          var cls = r.ok ? 'res-ok' : 'res-err';
+          var icon = r.ok ? '✓' : '✗';
+          html += '<div class="res-line ' + cls + '"><strong>' + icon + ' ' + label + ':</strong> ' + (r.message || '') + '</div>';
+        });
+        testRes.innerHTML = html;
+      }).catch(function () {
+        testBtn.disabled = false;
+        testRes.innerHTML = '<div class="res-line res-err">Verbindungstest fehlgeschlagen (Server nicht erreichbar).</div>';
+      });
+    });
+  }
 })();
 </script>
 """
@@ -389,7 +497,7 @@ class WebApp:
 <label for="paperless_base_url">Basis-URL</label>
 <input type="url" id="paperless_base_url" name="paperless_base_url" required
        placeholder="https://paperless.example.com" value="{esc(c.get('paperless_base_url', ''))}">
-<label for="paperless_token">API-Token</label>
+<label for="paperless_token">API-Token <button type="button" class="hint-btn" data-modal="modal-paperless-token" title="Wie erstelle ich einen API-Token?">?</button></label>
 <input type="password" id="paperless_token" name="paperless_token" {'' if c else 'required'}
        value="{esc(c.get('paperless_token', '')) if c else ''}" autocomplete="off">
 <label for="paperless_tags">Paperless-Tags (kommagetrennt)</label>
@@ -402,7 +510,7 @@ class WebApp:
 <label for="nextcloud_username">Benutzername</label>
 <input type="text" id="nextcloud_username" name="nextcloud_username" required
        value="{esc(c.get('nextcloud_username', ''))}">
-<label for="nextcloud_password">App-Passwort</label>
+<label for="nextcloud_password">App-Passwort <button type="button" class="hint-btn" data-modal="modal-nextcloud-pass" title="Wie erstelle ich ein App-Passwort?">?</button></label>
 <input type="password" id="nextcloud_password" name="nextcloud_password" {'' if c else 'required'}
        value="{esc(c.get('nextcloud_password', '')) if c else ''}" autocomplete="off">
 <label for="watch_folder">Zu \u00fcberwachender Ordner (relativ zum WebDAV-Root)</label>
@@ -411,9 +519,12 @@ class WebApp:
 <div><span id="watch_folder_hint" class="muted"></span></div>
 {hint}
 <button type="submit">Speichern</button>
+<button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
 <a class="btn secondary" href="/">Abbrechen</a>
+<div id="test-result" class="test-result"></div>
 </form>
 </div>
+{CONNECTOR_FORM_MODALS}
 {CONNECTOR_FORM_JS}"""
 
     # ------------------------------------------------------------------
@@ -466,6 +577,7 @@ class WebApp:
             ('POST', r'^/connectors/(\d+)/edit$', self.route_connector_edit_post, True),
             ('POST', r'^/connectors/(\d+)/delete$', self.route_connector_delete, True),
             ('POST', r'^/api/nextcloud/check-folder$', self.route_check_folder, True),
+            ('POST', r'^/api/test-connection$', self.route_test_connection, True),
             ('GET', r'^/syncs$', self.route_syncs, True),
             ('POST', r'^/connectors/(\d+)/sync$', self.route_connector_sync, True),
             ('GET', r'^/config$', self.route_config_get, True),
@@ -1019,6 +1131,75 @@ class WebApp:
 </div>"""
         self.send_html(handler, 200, self.page('Logs', content, user))
 
+
+    def route_test_connection(self, handler, user, token, query, form) -> None:
+        """AJAX-Endpunkt: testet Paperless- und Nextcloud-Verbindung mit den eingegebenen Daten.
+
+        Antwortet mit JSON: ``{"paperless": {"ok": bool, "message": str},
+        "nextcloud": {...}, "watch_folder": {...}}`` — inkl. konkreter Fehlerursache
+        (Auth vs. Erreichbarkeit vs. fehlender Ordner). Passwörter werden nicht zurückgegeben.
+        """
+        if not self.check_csrf(user, token, form):
+            self.send_json(handler, 403, {'error': 'Ungültiges CSRF-Token.'})
+            return
+        p_url = (form.get('paperless_base_url') or '').strip().rstrip('/')
+        p_token = form.get('paperless_token') or ''
+        n_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
+        n_user = (form.get('nextcloud_username') or '').strip()
+        n_pass = form.get('nextcloud_password') or ''
+        folder = (form.get('watch_folder') or '').strip()
+
+        result: dict = {'paperless': {}, 'nextcloud': {}, 'watch_folder': {}}
+
+        # --- Paperless testen ---
+        if not p_url or not p_token:
+            result['paperless'] = {'ok': False, 'message': 'Basis-URL und API-Token fehlen.'}
+        elif not re.match(r'^https?://', p_url):
+            result['paperless'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+        else:
+            client = PaperlessClient(base_url=p_url, token=p_token, timeout=8)
+            try:
+                client.check_connection()
+                result['paperless'] = {'ok': True, 'message': f'Verbindung zu {p_url} erfolgreich (Token gültig).'}
+            except PaperlessAuthError:
+                result['paperless'] = {'ok': False,
+                                       'message': 'Authentifizierung fehlgeschlagen — API-Token ist ungültig oder abgelaufen.'}
+            except PaperlessError as e:
+                result['paperless'] = {'ok': False,
+                                       'message': f'Nicht erreichbar: {e}'}
+            finally:
+                client.close()
+
+        # --- Nextcloud testen ---
+        if not n_url or not n_user or not n_pass:
+            result['nextcloud'] = {'ok': False, 'message': 'Basis-URL, Benutzername und App-Passwort fehlen.'}
+        elif not re.match(r'^https?://', n_url):
+            result['nextcloud'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+        else:
+            client = NextcloudClient(base_url=n_url, username=n_user, password=n_pass,
+                                     watch_folder=normalize_watch_folder(folder), timeout=8)
+            try:
+                client.check_connection()
+                result['nextcloud'] = {'ok': True, 'message': f'Verbindung zu {n_url} erfolgreich (Anmeldung OK).'}
+            except NextcloudAuthError:
+                result['nextcloud'] = {'ok': False,
+                                       'message': 'Anmeldung fehlgeschlagen — Benutzername oder App-Passwort ist falsch.'}
+            except NextcloudError as e:
+                result['nextcloud'] = {'ok': False,
+                                       'message': f'Nicht erreichbar oder Ordner nicht lesbar: {e}'}
+
+        # --- Watch-Ordner separat prüfen (nur wenn Nextcloud-Grundlagen ok) ---
+        if n_url and n_user and n_pass and folder and re.match(r'^https?://', n_url):
+            fstatus, fmessage = self.check_folder_exists(n_url, n_user, n_pass, folder)
+            result['watch_folder'] = {'ok': fstatus == 'ok', 'status': fstatus, 'message': fmessage}
+        else:
+            result['watch_folder'] = {'ok': False, 'status': 'skipped',
+                                      'message': 'Nicht geprüft (Nextcloud-Zugangsdaten fehlen).'}
+
+        logger.info("Verbindungstest durch '%s': paperless=%s, nextcloud=%s, ordner=%s",
+                    user['username'], result['paperless'].get('ok'),
+                    result['nextcloud'].get('ok'), result['watch_folder'].get('status'))
+        self.send_json(handler, 200, result)
 
     # ------------------------------------------------------------------
     # Routen: Sync-Verlauf
