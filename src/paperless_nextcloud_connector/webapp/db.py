@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    lang TEXT NOT NULL DEFAULT 'en',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -98,6 +99,12 @@ class Database:
                 self._conn.execute(
                     "ALTER TABLE connectors ADD COLUMN auto_sync INTEGER NOT NULL DEFAULT 1")
                 self._conn.commit()
+            # Migration: lang-Spalte bei älteren Datenbanken nachziehen (Default: en)
+            ucols = [r[1] for r in self._conn.execute("PRAGMA table_info(users)")]
+            if 'lang' not in ucols:
+                self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'")
+                self._conn.commit()
 
     def close(self) -> None:
         """Schlie\u00dft die Datenbankverbindung."""
@@ -176,6 +183,11 @@ class Database:
                     (password_hash, user_id),
                 )
 
+    def set_user_lang(self, user_id: int, lang: str) -> None:
+        """Speichert die UI-Sprache eines Benutzers persistent (Default: 'en')."""
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE users SET lang = ? WHERE id = ?", (lang, user_id))
+
     def delete_user(self, user_id: int) -> None:
         """L\u00f6scht einen Benutzer (Sessions und Connectoren werden kaskadiert gel\u00f6scht)."""
         with self._lock, self._conn:
@@ -210,7 +222,7 @@ class Database:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM sessions WHERE expires_at <= datetime('now')")
             cur = self._conn.execute(
-                "SELECT u.id, u.username, u.role FROM sessions s "
+                "SELECT u.id, u.username, u.role, u.lang FROM sessions s "
                 "JOIN users u ON u.id = s.user_id WHERE s.token = ?",
                 (token,),
             )

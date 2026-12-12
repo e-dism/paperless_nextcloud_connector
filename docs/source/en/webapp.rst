@@ -52,6 +52,10 @@ Features
   "Start sync"; every run is logged with status, statistics and errors.
   The list can be filtered server-side by connector, trigger (automatic/manual)
   and status
+- **Language (DE/EN)**: a dropdown at the top right of the header, next to "Logout",
+  switches between German and English. Default is **English**. The choice is stored
+  persistently per user (also kept after logout for the next login); a cookie is also
+  set so the login page uses the last selected language
 - **Automatic sync**: connectors sync automatically at the configured scan interval
   (`sync.poll_interval` in `config.yaml`) by default; can be disabled per connector
   via the "Synchronize automatically" checkbox (then manual only via "Start sync").
