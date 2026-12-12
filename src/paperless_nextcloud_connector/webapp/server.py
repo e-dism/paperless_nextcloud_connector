@@ -285,6 +285,26 @@ CONNECTOR_FORM_JS = """
     });
   });
 
+  // Sicherheitswarnung bei deaktivierter SSL-Prüfung
+  var vssl = document.getElementById('nextcloud_verify_ssl');
+  var vsslWarn = document.getElementById('verify_ssl_warning');
+  function updateVsslWarning() {
+    if (vssl && vsslWarn) vsslWarn.style.display = vssl.checked ? 'none' : 'block';
+  }
+  if (vssl) {
+    vssl.addEventListener('change', updateVsslWarning);
+    updateVsslWarning();
+    form.addEventListener('submit', function (e) {
+      if (!vssl.checked) {
+        if (!confirm('ACHTUNG: SSL-Zertifikatsprüfung ist DEAKTIVIERT.\n\n'
+          + 'Die Verbindung zum Nextcloud-Server ist dann nicht gegen Man-in-the-Middle-Angriffe geschützt.\n'
+          + 'Nur im vertrauenswürdigen eigenen Netzwerk verwenden!\n\nTrotzdem speichern?')) {
+          e.preventDefault();
+        }
+      }
+    });
+  }
+
   // Verbindung testen
   var testBtn = document.getElementById('test-connection-btn');
   var testRes = document.getElementById('test-result');
@@ -713,6 +733,10 @@ class WebApp:
 <label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">
 <input type="checkbox" id="nextcloud_verify_ssl" name="nextcloud_verify_ssl"{verify_ssl_checked}>
  SSL-Zertifikat prüfen (deaktivieren bei selbstsigniertem Zertifikat im lokalen Netzwerk)</label>
+<div id="verify_ssl_warning" class="hint-err" style="display:none;margin:0.3rem 0 0 1.6rem">
+ ⚠ <strong>Achtung:</strong> Ohne Zertifikatsprüfung ist die Verbindung zum Nextcloud-Server
+ nicht gegen Man-in-the-Middle-Angriffe geschützt (App-Passwort könnte abgegriffen werden).
+ Nur im vertrauenswürdigen eigenen Netzwerk deaktivieren!</div>
 {hint}
 <button type="submit">Speichern</button>
 <button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
