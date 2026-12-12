@@ -41,6 +41,7 @@ from ..config import (
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
 from ..paperless_client import PaperlessAuthError, PaperlessClient, PaperlessError
 from ..sync import SyncManager
+from .i18n import COOKIE_NAME, LOCALES, get_lang, normalize, set_lang, tr
 from .auth import (
     csrf_token,
     hash_password,
@@ -159,33 +160,35 @@ def normalize_watch_folder(folder: str) -> str:
 
 
 # Popups mit Anleitungen zum Erstellen von API-Token bzw. App-Passwort (Connector-Formular).
-CONNECTOR_FORM_MODALS = r"""
+def connector_form_modals() -> str:
+    """Rendert die Hinweis-Popups (API-Token / App-Passwort) in der aktuellen Sprache."""
+    return f"""
 <div class="modal-overlay" id="modal-paperless-token">
 <div class="modal">
-<button type="button" class="close-btn small" data-close>&times; Schließen</button>
-<h3>API-Token in Paperless-ngx erstellen</h3>
+<button type="button" class="close-btn small" data-close>&times; {tr("ui.close")}</button>
+<h3>{tr("modal.token.title")}</h3>
 <ol>
-<li>In Paperless-ngx anmelden.</li>
-<li>Oben rechts auf den <strong>Profil-/Benutzernamen</strong> klicken.</li>
-<li><strong>„API-Authentifizierungstoken“</strong> (bzw. „Auth Tokens“) öffnen.</li>
-<li>Token <strong>generieren</strong> und in die Zwischenablage <strong>kopieren</strong>.</li>
-<li>Hier ins Feld <strong>„API-Token“</strong> einfügen.</li>
+<li>{tr("modal.token.s1")}</li>
+<li>{tr("modal.token.s2")}</li>
+<li>{tr("modal.token.s3")}</li>
+<li>{tr("modal.token.s4")}</li>
+<li>{tr("modal.token.s5")}</li>
 </ol>
-<p class="muted">Der Token ist ein langes Secret — er wird nur für die Verbindung zu Paperless-ngx verwendet.</p>
+<p class="muted">{tr("modal.token.note")}</p>
 </div>
 </div>
 <div class="modal-overlay" id="modal-nextcloud-pass">
 <div class="modal">
-<button type="button" class="close-btn small" data-close>&times; Schließen</button>
-<h3>App-Passwort in Nextcloud erstellen</h3>
+<button type="button" class="close-btn small" data-close>&times; {tr("ui.close")}</button>
+<h3>{tr("modal.nc.title")}</h3>
 <ol>
-<li>In Nextcloud anmelden.</li>
-<li>Oben rechts auf das <strong>Profilbild</strong> klicken → <strong>„Einstellungen“</strong>.</li>
-<li>Im Menü <strong>„Sicherheit“</strong> öffnen.</li>
-<li>Bereich <strong>„App-Passwörter“</strong> → neues App-Passwort erzeugen, z. B. <code>paperless-connector</code>.</li>
-<li>Das angezeigte Passwort <strong>kopieren</strong> und hier ins Feld <strong>„App-Passwort“</strong> einfügen.</li>
+<li>{tr("modal.nc.s1")}</li>
+<li>{tr("modal.nc.s2")}</li>
+<li>{tr("modal.nc.s3")}</li>
+<li>{tr("modal.nc.s4")}</li>
+<li>{tr("modal.nc.s5")}</li>
 </ol>
-<p class="muted">Wichtig: Das App-Passwort ist <strong>nicht</strong> Ihr normales Nextcloud-Login-Passwort.</p>
+<p class="muted">{tr("modal.nc.note")}</p>
 </div>
 </div>
 """
@@ -229,8 +232,8 @@ CONNECTOR_FORM_JS = r"""
       if (d.status === 'ok' && d.exists) {
         setHint('✓ Ordner existiert in Nextcloud', 'hint-ok');
       } else if (d.status === 'not_found') {
-        hint.innerHTML = '✗ Ordner existiert nicht in Nextcloud &nbsp;'
-          + '<button type="button" id="create-folder-btn" class="small">Pfad jetzt anlegen</button>';
+        hint.innerHTML = '%%t:js.folder_missing%% &nbsp;'
+          + '<button type="button" id="create-folder-btn" class="small">%%t:js.create_path%%</button>';
         hint.className = 'hint-err';
         var cbtn = document.getElementById('create-folder-btn');
         if (cbtn) cbtn.addEventListener('click', function () {
@@ -259,7 +262,7 @@ CONNECTOR_FORM_JS = r"""
           });
         });
       } else {
-        setHint('Prüfung nicht möglich: ' + d.message, 'hint-warn');
+        setHint('%%t:js.check_failed%%' + d.message, 'hint-warn');
       }
     }).catch(function () {
       setHint('Prüfung fehlgeschlagen (Server nicht erreichbar)', 'hint-warn');
@@ -311,7 +314,7 @@ CONNECTOR_FORM_JS = r"""
     });
   }
 
-  // Verbindung testen
+  // Test connection
   var testBtn = document.getElementById('test-connection-btn');
   var testRes = document.getElementById('test-result');
   if (testBtn) {
@@ -328,7 +331,7 @@ CONNECTOR_FORM_JS = r"""
         nextcloud_verify_ssl: document.getElementById('nextcloud_verify_ssl').checked ? 'on' : ''
       });
       testBtn.disabled = true;
-      testRes.innerHTML = '<div class="res-line" style="background:#f0f2f5">Teste Verbindungen ...</div>';
+      testRes.innerHTML = '<div class="res-line" style="background:#f0f2f5">%%t:js.testing%%</div>';
       fetch('/api/test-connection', {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
@@ -340,7 +343,7 @@ CONNECTOR_FORM_JS = r"""
           return;
         }
         var html = '';
-        [['Paperless-ngx', d.paperless], ['Nextcloud', d.nextcloud], ['Watch-Ordner', d.watch_folder]].forEach(function (pair) {
+        [['Paperless-ngx', d.paperless], ['Nextcloud', d.nextcloud], ['%%t:js.watch_folder%%', d.watch_folder]].forEach(function (pair) {
           var label = pair[0], r = pair[1];
           var cls = r.ok ? 'res-ok' : 'res-err';
           var icon = r.ok ? '✓' : '✗';
@@ -349,13 +352,22 @@ CONNECTOR_FORM_JS = r"""
         testRes.innerHTML = html;
       }).catch(function () {
         testBtn.disabled = false;
-        testRes.innerHTML = '<div class="res-line res-err">Verbindungstest fehlgeschlagen (Server nicht erreichbar).</div>';
+        testRes.innerHTML = '<div class="res-line res-err">%%t:js.test_failed%%</div>';
       });
     });
   }
 })();
 </script>
 """
+
+
+def connector_form_js() -> str:
+    """Gibt das Connector-Formular-JS in der aktuellen Sprache zurück (Platzhalter %%t:key%%)."""
+    out = CONNECTOR_FORM_JS
+    for key in ('js.folder_missing', 'js.create_path', 'js.check_failed', 'js.testing',
+                'js.test_failed', 'js.watch_folder'):
+        out = out.replace('%%t:' + key + '%%', tr(key))
+    return out
 
 
 # Struktur-Schema für den Konfigurations-Tab: (Sektion, Titel, Felder).
@@ -372,22 +384,22 @@ CONFIG_SCHEMA = [
         ('password', 'App-Passwort', 'password', '${NEXTCLOUD_PASSWORD}'),
         ('watch_folder', 'Watch-Ordner (relativ zum WebDAV-Root)', 'text', '/Paperless-Uploads'),
         ('timeout', 'HTTP-Timeout (Sekunden)', 'number', '30'),
-        ('verify_ssl', 'SSL-Zertifikat prüfen (false bei selbstsigniert)', 'checkbox', True),
+        ('verify_ssl', 'SSL-Zertifikat pr\u00fcfen (false bei selbstsigniert)', 'checkbox', True),
     ]),
     ('sync', 'Synchronisation', [
         ('poll_interval', 'Poll-Intervall (Sekunden)', 'number', '10'),
         ('move_to_trash_after_upload', 'Nach Upload in Papierkorb verschieben', 'checkbox', True),
         ('allowed_extensions', 'Erlaubte Dateiendungen (kommagetrennt)', 'list', '.pdf, .png, .jpg, .jpeg, .tiff'),
         ('create_tags', 'Tags in Paperless automatisch anlegen', 'checkbox', True),
-        ('upload_tags', 'Paperless-Tags für Uploads (kommagetrennt)', 'list', 'Nextcloud-Sync'),
+        ('upload_tags', 'Paperless-Tags f\u00fcr Uploads (kommagetrennt)', 'list', 'Nextcloud-Sync'),
     ]),
     ('logging', 'Logging', [
         ('level', 'Log-Level', 'select', 'INFO'),
         ('file', 'Log-Datei (leer = nur Konsole)', 'text', ''),
     ]),
     ('webapp', 'WebApp (nur Befehl serve)', [
-        ('allowed_ips', 'Erlaubte IPs/Netzwerke (kommagetrennt, leer = keine Einschränkung)', 'list', ''),
-        ('lock_base_urls', 'Basis-URLs systemweit festlegen (paperless.base_url / nextcloud.base_url im Connector-Formular schreibgeschützt)', 'checkbox', False),
+        ('allowed_ips', 'Erlaubte IPs/Netzwerke (kommagetrennt, leer = keine Einschr\u00e4nkung)', 'list', ''),
+        ('lock_base_urls', 'Basis-URLs systemweit festlegen (paperless.base_url / nextcloud.base_url im Connector-Formular schreibgesch\u00fctzt)', 'checkbox', False),
     ]),
 ]
 
@@ -422,7 +434,7 @@ def _parse_config_form(form: dict) -> tuple[dict, list[str]]:
                 try:
                     sec[field] = int(raw) if raw not in (None, '') else int(default)
                 except (ValueError, TypeError):
-                    errors.append(f'{section}.{field}: „{raw}“ ist keine gültige Zahl.')
+                    errors.append(f'{section}.{field}: „{raw}“{tr("err.not_number_suffix")}')
                     sec[field] = int(default) if str(default).isdigit() else 0
             elif ftype == 'list':
                 sec[field] = [t.strip() for t in re.split(r'[,\n]', raw or '') if t.strip()]
@@ -446,25 +458,20 @@ def classify_connection_error(e: Exception, url: str = '') -> str:
     m = re.match(r'https?://([^/:]+)', url or '')
     if m:
         host = m.group(1)
-    target = f"Ziel: {url}" if url else (f"Host: {host}" if host else '')
+    target = tr('cls.target', url=url) if url else (tr('cls.host', host=host) if host else '')
     prefix = f" [{target}]" if target else ''
 
     if 'ssl' in low or 'certificate' in low or 'tls' in low:
-        return (f"SSL/TLS-Fehler{prefix}: Das Server-Zertifikat konnte nicht verifiziert werden "
-                f"({msg}). MÖGLICHER MAN-IN-THE-MIDDLE-ANGRIFF: Jemand könnte die Verbindung umleiten "
-                f"und Zugangsdaten abgreifen. Nur deaktivieren, wenn das Zertifikat bekannt ist "
-                f"(z. B. selbstsigniert im eigenen Netzwerk) — dafür am Connector "
-                f"\u201eSSL-Zertifikat prüfen\u201c abwählen (verify_ssl=false).")
+        return tr('cls.ssl', prefix=prefix, msg=msg)
     if 'getaddrinfo' in low or 'name or service not known' in low or 'nodename' in low or 'dns' in low:
         hint = f"getent hosts {host}" if host else 'getent hosts <hostname>'
-        return (f"DNS-Fehler{prefix}: Hostname"
-                + (f" '{host}'" if host else '')
-                + f" ist nicht auflösbar ({msg}). Im Container prüfen: {hint}")
+        hostpart = f" '{host}'" if host else ''
+        return tr('cls.dns', prefix=prefix, hostpart=hostpart, msg=msg, hint=hint)
     if 'connection refused' in low:
-        return f"Verbindung verweigert{prefix}: Server lehnt die Verbindung ab — Port und Service-Status prüfen ({msg})"
+        return tr('cls.refused', prefix=prefix, msg=msg)
     if 'timed out' in low or 'timeout' in low:
-        return f"Zeitüberschreitung{prefix}: Server antwortet nicht rechtzeitig — Erreichbarkeit, Route und Firewall prüfen ({msg})"
-    return f"Nicht erreichbar{prefix}: {msg}"
+        return tr('cls.timeout', prefix=prefix, msg=msg)
+    return tr('cls.unreachable', prefix=prefix, msg=msg)
 
 
 def classify_nextcloud_error(e: Exception, url: str = '') -> str:
@@ -629,25 +636,36 @@ class WebApp:
         """Rendert eine vollst\u00e4ndige HTML-Seite mit Navigation."""
         if user:
             nav = (
-                '<a href="/">Dashboard</a>'
-                '<a href="/connectors/new">Connector anlegen</a>'
-                '<a href="/syncs">Sync-Verlauf</a>'
-                + ('<a href="/users">Benutzer</a>' if user['role'] == 'admin' else '')
-                + ('<a href="/config">Konfiguration</a>' if user['role'] == 'admin' else '')
-                + '<a href="/logs">Logs</a>'
+                f'<a href="/">{tr("nav.dashboard")}</a>'
+                f'<a href="/connectors/new">{tr("nav.new_connector")}</a>'
+                f'<a href="/syncs">{tr("nav.syncs")}</a>'
+                + (f'<a href="/users">{tr("nav.users")}</a>' if user['role'] == 'admin' else '')
+                + (f'<a href="/config">{tr("nav.config")}</a>' if user['role'] == 'admin' else '')
+                + f'<a href="/logs">{tr("nav.logs")}</a>'
             )
+            lang = normalize(user.get('lang')) if user.get('lang') else get_lang()
+            lang_options = ''.join(
+                f'<option value="{code}"{" selected" if code == lang else ""}>{esc(name)}</option>'
+                for code, name in LOCALES.items()
+            )
+            lang_form = (f'<form method="post" action="/language" style="display:inline;margin-right:0.5rem">'
+                         f'<input type="hidden" name="csrf" value="{esc(user.get("csrf", ""))}">'
+                         f'<label style="display:inline;margin:0" title="{tr("ui.language")}">'
+                         f'<select name="lang" style="width:auto;padding:0.2rem 0.4rem;font-size:0.85rem" '
+                         f'onchange="this.form.submit()">{lang_options}</select></label></form>')
             user_box = (f'<span class="user">{esc(user["username"])} '
-                        f'({"Admin" if user["role"] == "admin" else "Benutzer"})</span>'
+                        f'({tr("role.admin") if user["role"] == "admin" else tr("role.user")})</span>'
+                        + lang_form +
                         f'<form method="post" action="/logout" style="display:inline">'
                         f'<input type="hidden" name="csrf" value="{esc(user.get("csrf", ""))}">'
-                        f'<button class="small secondary" type="submit">Abmelden</button></form>')
+                        f'<button class="small secondary" type="submit">{tr("ui.logout")}</button></form>')
         else:
             nav = ''
             user_box = ''
         notice_html = f'<div class="notice">{esc(notice)}</div>' if notice else ''
         error_html = f'<div class="error">{esc(error)}</div>' if error else ''
         return f"""<!DOCTYPE html>
-<html lang="de">
+<html lang="{get_lang()}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -668,16 +686,16 @@ class WebApp:
         """Rendert die Login-Seite."""
         content = f"""
 <div class="card" style="max-width:380px;margin:3rem auto">
-<h1>Anmelden</h1>
+<h1>{tr('login.title')}</h1>
 <form method="post" action="/login">
-<label for="username">Benutzername</label>
+<label for="username">{tr('ui.username')}</label>
 <input type="text" id="username" name="username" required autofocus autocomplete="username">
-<label for="password">Passwort</label>
+<label for="password">{tr('ui.password')}</label>
 <input type="password" id="password" name="password" required autocomplete="current-password">
-<button type="submit">Anmelden</button>
+<button type="submit">{tr('login.title')}</button>
 </form>
 </div>"""
-        return self.page('Anmelden', content, error=error)
+        return self.page(f'{tr("login.title")}', content, error=error)
 
     # ------------------------------------------------------------------
     # Formulare
@@ -713,9 +731,9 @@ class WebApp:
         # auto_sync-Default: bestehender Connector-Wert, sonst automatisch (Scanintervall)
         auto_sync_val = bool(c['auto_sync']) if c and 'auto_sync' in c else True
         auto_sync_checked = ' checked' if auto_sync_val else ''
-        paperless_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+        paperless_lock_note = (f'<p class="muted">{tr("conn.locked_note")}</p>'
                                if locked_paperless else '')
-        nextcloud_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
+        nextcloud_lock_note = (f'<p class="muted">{tr("conn.locked_note")}</p>'
                                if locked_nextcloud else '')
         if users is not None:
             options = ''.join(
@@ -723,11 +741,11 @@ class WebApp:
                 f'{esc(u["username"])}</option>'
                 for u in users
             )
-            owner_field = (f'<label for="user_id">Besitzer</label>'
+            owner_field = (f'<label for="user_id">{tr("col.owner")}</label>'
                            f'<select id="user_id" name="user_id">{options}</select>')
         else:
             owner_field = ''
-        hint = ('<p class="muted">Leere Passwortfelder werden beim Speichern beibehalten.</p>'
+        hint = (f'<p class="muted">{tr("conn.keep_pw")}</p>'
                 if c else '')
         return f"""
 <div class="card">
@@ -735,55 +753,53 @@ class WebApp:
 <form method="post" action="{esc(action)}">
 <input type="hidden" name="csrf" value="{esc(csrf)}">
 {owner_field}
-<label for="name">Name</label>
+<label for="name">{tr('col.name')}</label>
 <input type="text" id="name" name="name" required value="{esc(c.get('name', ''))}">
 <h2>Paperless-ngx</h2>
-<label for="paperless_base_url">Basis-URL</label>
+<label for="paperless_base_url">{tr('conn.base_url')}</label>
 <input type="url" id="paperless_base_url" name="paperless_base_url" required {paperless_lock_attr}
        placeholder="https://paperless.example.com" value="{esc(paperless_value)}">
 {paperless_lock_note}
-<label for="paperless_token">API-Token <button type="button" class="hint-btn" data-modal="modal-paperless-token" title="Wie erstelle ich einen API-Token?">?</button></label>
+<label for="paperless_token">{tr('conn.api_token')} <button type="button" class="hint-btn" data-modal="modal-paperless-token" title="{tr('conn.hint_token')}">?</button></label>
 <input type="password" id="paperless_token" name="paperless_token" {'' if c else 'required'}
        value="{esc(c.get('paperless_token', '')) if c else ''}" autocomplete="off">
-<label for="paperless_tags">Paperless-Tags (kommagetrennt)</label>
+<label for="paperless_tags">{tr('conn.tags_label')}</label>
 <input type="text" id="paperless_tags" name="paperless_tags"
-       placeholder="z.B. Nextcloud-Sync, Rechnung" value="{esc(tags_value)}">
+       placeholder="{tr('conn.tags_ph')}" value="{esc(tags_value)}">
 <h2>Nextcloud</h2>
-<label for="nextcloud_base_url">Basis-URL</label>
+<label for="nextcloud_base_url">{tr('conn.base_url')}</label>
 <input type="url" id="nextcloud_base_url" name="nextcloud_base_url" required {nextcloud_lock_attr}
        placeholder="https://cloud.example.com" value="{esc(nextcloud_value)}">
 {nextcloud_lock_note}
-<label for="nextcloud_username">Benutzername</label>
+<label for="nextcloud_username">{tr('ui.username')}</label>
 <input type="text" id="nextcloud_username" name="nextcloud_username" required
        value="{esc(c.get('nextcloud_username', ''))}">
-<label for="nextcloud_password">App-Passwort <button type="button" class="hint-btn" data-modal="modal-nextcloud-pass" title="Wie erstelle ich ein App-Passwort?">?</button></label>
+<label for="nextcloud_password">{tr('conn.app_password')} <button type="button" class="hint-btn" data-modal="modal-nextcloud-pass" title="{tr('conn.hint_pass')}">?</button></label>
 <input type="password" id="nextcloud_password" name="nextcloud_password" {'' if c else 'required'}
        value="{esc(c.get('nextcloud_password', '')) if c else ''}" autocomplete="off">
-<label for="watch_folder">Zu \u00fcberwachender Ordner (relativ zum WebDAV-Root)</label>
+<label for="watch_folder">{tr('conn.folder_label')}</label>
 <input type="text" id="watch_folder" name="watch_folder" required
        placeholder="/Paperless-Uploads" value="{esc(c.get('watch_folder', '/'))}">
 <div><span id="watch_folder_hint" class="muted"></span></div>
 <label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">
 <input type="checkbox" id="nextcloud_verify_ssl" name="nextcloud_verify_ssl"{verify_ssl_checked}>
- SSL-Zertifikat prüfen (deaktivieren bei selbstsigniertem Zertifikat im lokalen Netzwerk)</label>
+ {tr('conn.verify_ssl')}</label>
 <div id="verify_ssl_warning" class="hint-err" style="display:none;margin:0.3rem 0 0 1.6rem">
- ⚠ <strong>Achtung:</strong> Ohne Zertifikatsprüfung ist die Verbindung zum Nextcloud-Server
- nicht gegen Man-in-the-Middle-Angriffe geschützt (App-Passwort könnte abgegriffen werden).
- Nur im vertrauenswürdigen eigenen Netzwerk deaktivieren!</div>
-<h2>Synchronisation</h2>
+ {tr("conn.verify_warn")}</div>
+<h2>{tr("conn.sync_section")}</h2>
 <label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">
 <input type="checkbox" id="auto_sync" name="auto_sync"{auto_sync_checked}>
- Automatisch synchronisieren (Scanintervall aus config.yaml, Standard: an)</label>
-<p class="muted">Deaktiviert = Connector läuft nur manuell über „Sync starten“ auf dem Dashboard.</p>
+ {tr('conn.auto_sync')}</label>
+<p class="muted">{tr('conn.auto_sync_hint')}</p>
 {hint}
-<button type="submit">Speichern</button>
-<button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
-<a class="btn secondary" href="/">Abbrechen</a>
+<button type="submit">{tr('ui.save')}</button>
+<button type="button" id="test-connection-btn" class="secondary">{tr('conn.test_btn')}</button>
+<a class="btn secondary" href="/">{tr('ui.cancel')}</a>
 <div id="test-result" class="test-result"></div>
 </form>
 </div>
-{CONNECTOR_FORM_MODALS}
-{CONNECTOR_FORM_JS}"""
+{connector_form_modals()}
+{connector_form_js()}"""
 
     # ------------------------------------------------------------------
     # Request-Handling
@@ -801,9 +817,9 @@ class WebApp:
             logger.warning("Zugriff von nicht erlaubter IP %s verweigert (%s %s)",
                            client_ip, method, path)
             self.send_html(handler, 403, self.page(
-                'Zugriff verweigert',
-                '<div class="card"><h1>403 - Zugriff verweigert</h1>'
-                '<p>Deine IP-Adresse ist nicht für den Zugriff auf diese WebApp freigeschaltet.</p></div>'))
+                f'{tr("err.forbidden")}',
+                f'<div class="card"><h1>403 - {tr("err.forbidden")}</h1>'
+                f'<p>{tr("err.forbidden_body")}</p></div>'))
             return
 
         form: dict[str, str] = {}
@@ -823,11 +839,18 @@ class WebApp:
         user_dict = dict(user) if user else None
         if user_dict is not None:
             user_dict['csrf'] = csrf_token(self.secret, session_token)
+        # Sprache des Requests setzen: bei Login aus der Benutzer-Spalte (persistent),
+        # sonst aus dem Cookie (z. B. Login-Seite nach Logout), sonst Default (en)
+        if user_dict is not None and user_dict.get('lang'):
+            set_lang(user_dict['lang'])
+        else:
+            set_lang(jar[COOKIE_NAME].value if COOKIE_NAME in jar else None)
 
         routes = [
             ('GET', r'^/login$', self.route_login_get, False),
             ('POST', r'^/login$', self.route_login_post, False),
             ('POST', r'^/logout$', self.route_logout, True),
+            ('POST', r'^/language$', self.route_language, False),
             ('GET', r'^/$', self.route_dashboard, True),
             ('GET', r'^/connectors/new$', self.route_connector_new_get, True),
             ('POST', r'^/connectors/new$', self.route_connector_new_post, True),
@@ -864,12 +887,12 @@ class WebApp:
             except Exception as e:
                 logger.exception("Fehler bei %s %s", method, path)
                 self.send_html(handler, 500, self.page(
-                    'Fehler', f'<div class="card"><h1>Interner Fehler</h1>'
+                    f'{tr("ui.error")}', f'<div class="card"><h1>{tr("err.500")}</h1>'
                               f'<p>{esc(e)}</p></div>', user_dict))
             return
 
         self.send_html(handler, 404, self.page(
-            'Nicht gefunden', '<div class="card"><h1>404 - Seite nicht gefunden</h1></div>',
+            f'{tr("err.not_found")}', f'<div class="card"><h1>{tr("err.404")}</h1></div>',
             user_dict))
 
     # -- Hilfsmethoden f\u00fcr Antworten --------------------------------
@@ -934,10 +957,10 @@ class WebApp:
         )
         try:
             if client.folder_exists(folder):
-                return 'ok', f"Ordner '{folder}' existiert."
-            return 'not_found', f"Ordner '{folder}' existiert nicht in Nextcloud."
+                return 'ok', f"{tr('folder.prefix')}{folder}{tr('folder.exists_suffix')}"
+            return 'not_found', f"{tr('folder.prefix')}{folder}{tr('folder.not_found_suffix')}"
         except NextcloudAuthError as e:
-            return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
+            return 'auth_error', f"{tr('err.nc_auth_prefix')}{e}"
         except NextcloudError as e:
             return 'error', classify_nextcloud_error(e, base_url)
         finally:
@@ -964,7 +987,7 @@ class WebApp:
         row = self.db.get_user_by_name(username)
         if row is None or not verify_password(password, row['password_hash']):
             logger.warning("Fehlgeschlagener Login-Versuch f\u00fcr Benutzer '%s'", username)
-            self.send_html(handler, 401, self.login_page('Benutzername oder Passwort falsch.'))
+            self.send_html(handler, 401, self.login_page(f'{tr("login.error")}'))
             return
         new_token = new_session_token()
         self.db.create_session(new_token, row['id'], session_expiry())
@@ -974,12 +997,31 @@ class WebApp:
 
     def route_logout(self, handler, user, token, query, form) -> None:
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         if token:
             self.db.delete_session(token)
         cookie = f'{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
         self.redirect(handler, '/login', extra_headers=[('Set-Cookie', cookie)])
+
+    def route_language(self, handler, user, token, query, form) -> None:
+        """Ändert die UI-Sprache: persistent pro Benutzer (DB) + Cookie (für Login-Seite)."""
+        if user is not None and not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
+            return
+        lang = normalize(form.get('lang', ''))
+        set_lang(lang)
+        headers = []
+        if user is not None:
+            self.db.set_user_lang(user['id'], lang)
+            logger.info("Benutzer '%s' hat die Sprache auf '%s' geändert.", user['username'], lang)
+        # Cookie merken, damit die Sprache auch nach dem Logout (Login-Seite) erhalten bleibt
+        headers.append(('Set-Cookie', f'{COOKIE_NAME}={lang}; Path=/; SameSite=Lax; Max-Age=31536000'))
+        referer = handler.headers.get('Referer') or '/'
+        target = urlsplit(referer).path or '/'
+        if not target.startswith('/'):
+            target = '/'
+        self.redirect(handler, target, extra_headers=headers)
 
     # ------------------------------------------------------------------
     # Routen: Dashboard & Connectoren
@@ -998,25 +1040,25 @@ class WebApp:
             last_ok = self.db.latest_sync_run(c['id'], status='success')
             running = self.db.get_running_run(c['id'])
             last_any = self.db.latest_sync_run(c['id'])
-            last_ok_txt = (last_ok['finished_at'] or last_ok['started_at']) if last_ok else '<span class="muted">noch nie</span>'
+            last_ok_txt = (last_ok['finished_at'] or last_ok['started_at']) if last_ok else f'<span class="muted">{tr("dash.never")}</span>'
             auto = bool(c['auto_sync'])
             if running is not None:
-                next_txt = '<span class="hint-warn">läuft gerade</span>'
+                next_txt = f'<span class="hint-warn">{tr("dash.running")}</span>'
             elif not auto:
-                next_txt = '<span class="muted">manuell („Sync starten“)</span>'
+                next_txt = f'<span class="muted">{tr("dash.manual")}</span>'
             elif last_any is not None and last_any['finished_at']:
                 try:
                     finished = datetime.strptime(last_any['finished_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
                     nxt = finished + timedelta(seconds=poll)
                     now = datetime.now(timezone.utc)
-                    next_txt = (f'ca. {nxt.strftime("%H:%M:%S")} Uhr (alle {poll}s)'
-                                if nxt > now else f'überfällig (alle {poll}s)')
+                    next_txt = (f'{tr("dash.next_at", time=nxt.strftime("%H:%M:%S"), poll=poll)}'
+                                if nxt > now else f'{tr("dash.overdue", poll=poll)}')
                 except ValueError:
                     next_txt = '<span class="muted">-</span>'
             elif last_any is not None:
-                next_txt = '<span class="hint-warn">läuft gerade</span>'
+                next_txt = f'<span class="hint-warn">{tr("dash.running")}</span>'
             else:
-                next_txt = f'<span class="hint-warn">sofort (alle {poll}s)</span>'
+                next_txt = f'<span class="hint-warn">{tr("dash.soon", poll=poll)}</span>'
             body_rows.append(
                 '<tr>'
                 f'<td>{esc(c["name"])}</td>'
@@ -1025,25 +1067,25 @@ class WebApp:
                 f'<td>{esc(tags)}</td>'
                 f'<td>{last_ok_txt}</td>'
                 f'<td>{next_txt}</td>'
-                f'<td><a class="btn small" href="/connectors/{c["id"]}/edit">Bearbeiten</a> '
+                f'<td><a class="btn small" href="/connectors/{c["id"]}/edit">{tr("ui.edit")}</a> '
                 f'<form method="post" action="/connectors/{c["id"]}/sync" style="display:inline">'
                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
-                f'<button class="small" type="submit">Sync starten</button></form> '
+                f'<button class="small" type="submit">{tr("dash.sync_start")}</button></form> '
                 f'<form method="post" action="/connectors/{c["id"]}/delete" style="display:inline">'
                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
-                f'<button class="small danger" type="submit">L\u00f6schen</button></form></td>'
+                f'<button class="small danger" type="submit">{tr("ui.delete")}</button></form></td>'
                 '</tr>'
             )
         table = (
-            '<table><tr><th>Name</th><th>Besitzer</th><th>Nextcloud-Ordner</th>'
-            '<th>Paperless-Tags</th><th>Letzter Erfolg</th><th>Nächste Ausführung</th><th>Aktionen</th></tr>'
+            f'<table><tr><th>{tr("col.name")}</th><th>{tr("col.owner")}</th><th>{tr("col.folder")}</th>'
+            f'<th>{tr("col.tags")}</th><th>{tr("dash.last_ok")}</th><th>{tr("dash.next_run")}</th><th>{tr("col.actions")}</th></tr>'
             + ''.join(body_rows) + '</table>'
             if body_rows else
-            '<p class="muted">Noch keine Connectoren vorhanden. '
-            '<a href="/connectors/new">Jetzt einen anlegen</a>.</p>'
+            f'<p class="muted">{tr("dash.empty")}'
+            f'<a href="/connectors/new">{tr("dash.empty_link")}</a>.</p>'
         )
-        content = f'<div class="card"><h1>Connectoren</h1>{table}</div>'
-        self.send_html(handler, 200, self.page('Dashboard', content, user, notice=notice))
+        content = f'<div class="card"><h1>{tr("dash.title")}</h1>{table}</div>'
+        self.send_html(handler, 200, self.page(f'{tr("nav.dashboard")}', content, user, notice=notice))
 
     def _connector_form_data(self, form: dict) -> tuple[dict, list[str]]:
         """Validiert das Connector-Formular.
@@ -1063,14 +1105,14 @@ class WebApp:
         data['auto_sync'] = 'auto_sync' in form
         for key in required:
             if not data[key]:
-                errors.append(f"Pflichtfeld fehlt: {key}")
+                errors.append(f"{tr('err.required_prefix')}{key}")
         if not data['paperless_token']:
-            errors.append("Pflichtfeld fehlt: paperless_token")
+            errors.append(f"{tr('err.required_token')}")
         if not data['nextcloud_password']:
-            errors.append("Pflichtfeld fehlt: nextcloud_password")
+            errors.append(f"{tr('err.required_pass')}")
         for key in ('paperless_base_url', 'nextcloud_base_url'):
             if data[key] and not re.match(r'^https?://', data[key]):
-                errors.append(f"{key} muss mit http:// oder https:// beginnen")
+                errors.append(f"{key}{tr('err.url_scheme_suffix')}")
         return data, errors
 
     def route_connector_new_get(self, handler, user, token, query, form) -> None:
@@ -1078,11 +1120,11 @@ class WebApp:
         selected = user['id']
         content = self._connector_form('/connectors/new', csrf_token(self.secret, token),
                                        None, users, selected, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
-        self.send_html(handler, 200, self.page('Connector anlegen', content, user))
+        self.send_html(handler, 200, self.page(f'{tr("nav.new_connector")}', content, user))
 
     def route_connector_new_post(self, handler, user, token, query, form) -> None:
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         if user['role'] == 'admin':
             try:
@@ -1114,8 +1156,8 @@ class WebApp:
                     logger.info("Ordner '%s' beim Anlegen automatisch erstellt (%s).",
                                 data['watch_folder'], cstatus)
                 else:
-                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
-                                  f"und konnte nicht angelegt werden: {cmessage}")
+                    errors.append(f"{tr('col.folder')} '{data['watch_folder']}'{tr('folder.not_found_suffix')} "
+                                  f"{tr('err.folder_create_suffix')}{cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -1126,7 +1168,7 @@ class WebApp:
                 self._connector_form('/connectors/new', csrf_token(self.secret, token),
                                      {**form, 'paperless_tags': form.get('paperless_tags', '')},
                                      users, owner_id, locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
-            self.send_html(handler, 400, self.page('Connector anlegen', content, user))
+            self.send_html(handler, 400, self.page(f'{tr("nav.new_connector")}', content, user))
             return
         conn_id = self.db.create_connector(
             user_id=owner_id,
@@ -1144,7 +1186,7 @@ class WebApp:
         owner = self.db.get_user(owner_id)
         logger.info("Connector '%s' (ID %s) angelegt f\u00fcr Benutzer '%s' von '%s'.",
                     data['name'], conn_id, owner['username'], user['username'])
-        self.redirect(handler, '/?notice=' + ('Connector erfolgreich angelegt.'))
+        self.redirect(handler, '/?notice=' + (f'{tr("notice.conn_created")}'))
 
     def _load_connector_for_user(self, user: dict, conn_id: str) -> dict | None:
         try:
@@ -1159,19 +1201,19 @@ class WebApp:
     def route_connector_edit_get(self, handler, user, token, query, form, conn_id: str) -> None:
         conn = self._load_connector_for_user(user, conn_id)
         if conn is None:
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.conn_forbidden")}</p></div>', user))
             return
         content = self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
                                        conn, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
-        self.send_html(handler, 200, self.page('Connector bearbeiten', content, user))
+        self.send_html(handler, 200, self.page(f'{tr("conn.edit_title")}', content, user))
 
     def route_connector_edit_post(self, handler, user, token, query, form, conn_id: str) -> None:
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         conn = self._load_connector_for_user(user, conn_id)
         if conn is None:
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.conn_forbidden")}</p></div>', user))
             return
         data, errors = self._connector_form_data(form)
         # Leere Passwortfelder beim Bearbeiten beibehalten
@@ -1197,8 +1239,8 @@ class WebApp:
                     logger.info("Ordner '%s' beim Speichern automatisch erstellt (%s).",
                                 data['watch_folder'], cstatus)
                 else:
-                    errors.append(f"Nextcloud-Ordner '{data['watch_folder']}' existiert nicht "
-                                  f"und konnte nicht angelegt werden: {cmessage}")
+                    errors.append(f"{tr('col.folder')} '{data['watch_folder']}' existiert nicht "
+                                  f"{tr('err.folder_create_suffix')}{cmessage}")
             elif fstatus == 'auth_error':
                 errors.append(fmessage)
             elif fstatus == 'error':
@@ -1208,7 +1250,7 @@ class WebApp:
             content = f'<div class="error">{"<br>".join(esc(e) for e in errors)}</div>' + \
                 self._connector_form(f'/connectors/{conn_id}/edit', csrf_token(self.secret, token),
                                      merged, None, user['id'], locked_urls=(self.locked_paperless_url, self.locked_nextcloud_url))
-            self.send_html(handler, 400, self.page('Connector bearbeiten', content, user))
+            self.send_html(handler, 400, self.page(f'{tr("conn.edit_title")}', content, user))
             return
         self.db.update_connector(
             conn['id'],
@@ -1224,19 +1266,19 @@ class WebApp:
             auto_sync=data.get('auto_sync', True),
         )
         logger.info("Connector '%s' (ID %s) von '%s' aktualisiert.", data['name'], conn['id'], user['username'])
-        self.redirect(handler, '/?notice=' + ('Connector erfolgreich gespeichert.'))
+        self.redirect(handler, '/?notice=' + (f'{tr("notice.conn_saved")}'))
 
     def route_connector_delete(self, handler, user, token, query, form, conn_id: str) -> None:
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         conn = self._load_connector_for_user(user, conn_id)
         if conn is None:
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.conn_forbidden")}</p></div>', user))
             return
         self.db.delete_connector(conn['id'])
         logger.info("Connector '%s' (ID %s) von '%s' gel\u00f6scht.", conn['name'], conn['id'], user['username'])
-        self.redirect(handler, '/?notice=' + ('Connector gel\u00f6scht.'))
+        self.redirect(handler, '/?notice=' + (f'{tr("notice.conn_deleted")}'))
 
     def create_remote_folder(self, base_url: str, username: str, password: str,
                              folder: str, timeout: int = 8, verify_ssl: bool = True) -> tuple[str, str]:
@@ -1256,15 +1298,15 @@ class WebApp:
         )
         try:
             if client.folder_exists(folder):
-                return 'already_exists', f"Ordner '{folder}' existiert bereits."
+                return 'already_exists', f"{tr('folder.prefix')}{folder}' existiert bereits."
             client.create_folder(folder)
             if client.folder_exists(folder):
-                return 'created', f"Ordner '{folder}' wurde in Nextcloud angelegt."
-            return 'error', f"Ordner '{folder}' konnte nicht verifiziert werden."
+                return 'created', f"{tr('folder.prefix')}{folder}{tr('folder.created_suffix')}"
+            return 'error', f"{tr('folder.prefix')}{folder}{tr('folder.unverified_suffix')}"
         except NextcloudAuthError as e:
-            return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
+            return 'auth_error', f"{tr('err.nc_auth_prefix')}{e}"
         except NextcloudError as e:
-            return 'error', f"Ordner konnte nicht angelegt werden. {classify_nextcloud_error(e, base_url)}"
+            return 'error', f"{tr('folder.create_failed')}{classify_nextcloud_error(e, base_url)}"
         finally:
             client.close()
 
@@ -1275,7 +1317,7 @@ class WebApp:
         "auth_error"|"error", "exists": bool, "message": str}``.
         """
         if not self.check_csrf(user, token, form):
-            self.send_json(handler, 403, {'status': 'error', 'message': 'Ungültiges CSRF-Token.'})
+            self.send_json(handler, 403, {'status': 'error', 'message': f'{tr("err.csrf")}'})
             return
         base_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
         username = (form.get('nextcloud_username') or '').strip()
@@ -1286,7 +1328,7 @@ class WebApp:
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
-                'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
+                'message': f'{tr("err.nc_fill")}',
             })
             return
         status, message = self.create_remote_folder(base_url, username, password, folder, verify_ssl=verify_ssl)
@@ -1304,7 +1346,7 @@ class WebApp:
         "exists": bool, "message": str}``. Das Passwort wird nicht zurückgegeben.
         """
         if not self.check_csrf(user, token, form):
-            self.send_json(handler, 403, {'status': 'error', 'message': 'Ungültiges CSRF-Token.'})
+            self.send_json(handler, 403, {'status': 'error', 'message': f'{tr("err.csrf")}'})
             return
         base_url = (form.get('nextcloud_base_url') or '').strip().rstrip('/')
         username = (form.get('nextcloud_username') or '').strip()
@@ -1316,13 +1358,13 @@ class WebApp:
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
-                'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
+                'message': f'{tr("err.nc_fill")}',
             })
             return
         if not re.match(r'^https?://', base_url):
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
-                'message': 'Die Nextcloud-URL muss mit http:// oder https:// beginnen.',
+                'message': f'Die Nextcloud-URL{tr("err.url_scheme_suffix")}.',
             })
             return
         status, message = self.check_folder_exists(base_url, username, password, folder, verify_ssl=verify_ssl)
@@ -1340,7 +1382,7 @@ class WebApp:
     def _require_admin(self, handler, user) -> bool:
         if user['role'] != 'admin':
             self.send_html(handler, 403, self.page(
-                'Fehler', '<div class="card"><p>Nur Admins d\u00fcrfen auf diesen Bereich zugreifen.</p></div>', user))
+                f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.admin_only")}</p></div>', user))
             return False
         return True
 
@@ -1355,18 +1397,18 @@ class WebApp:
                 f'<td>{esc(u["username"])}</td>'
                 f'<td>{"Admin" if u["role"] == "admin" else "Benutzer"}</td>'
                 f'<td>{esc(u["created_at"])}</td>'
-                f'<td><a class="btn small" href="/users/{u["id"]}/edit">Bearbeiten</a> '
+                f'<td><a class="btn small" href="/users/{u["id"]}/edit">{tr("ui.edit")}</a> '
                 + (f'<form method="post" action="/users/{u["id"]}/delete" style="display:inline">'
                    f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
-                   f'<button class="small danger" type="submit">L\u00f6schen</button></form>'
-                   if u['id'] != user['id'] else '<span class="muted">(du selbst)</span>')
+                   f'<button class="small danger" type="submit">{tr("ui.delete")}</button></form>'
+                   if u['id'] != user['id'] else f'<span class="muted">{tr("users.self")}</span>')
                 + '</td></tr>'
             )
-        content = (f'<div class="card"><h1>Benutzer</h1>'
-                   f'<p><a class="btn small" href="/users/new">Neuen Benutzer anlegen</a></p>'
-                   f'<table><tr><th>Benutzername</th><th>Rolle</th><th>Erstellt</th><th>Aktionen</th></tr>'
+        content = (f'<div class="card"><h1>{tr("nav.users")}</h1>'
+                   f'<p><a class="btn small" href="/users/new">{tr("users.new_btn")}</a></p>'
+                   f'<table><tr><th>{tr("ui.username")}</th><th>{tr("users.role_label")}</th><th>{tr("col.created")}</th><th>{tr("col.actions")}</th></tr>'
                    + ''.join(rows) + '</table></div>')
-        self.send_html(handler, 200, self.page('Benutzer', content, user, notice=notice))
+        self.send_html(handler, 200, self.page(f'{tr("nav.users")}', content, user, notice=notice))
 
     def _user_form(self, action: str, csrf: str, u: dict | None, error: str = '') -> str:
         """Rendert das Benutzer-Formular (anlegen/bearbeiten)."""
@@ -1381,14 +1423,14 @@ class WebApp:
 <h1>{'Benutzer bearbeiten' if is_edit else 'Benutzer anlegen'}</h1>
 <form method="post" action="{esc(action)}">
 <input type="hidden" name="csrf" value="{esc(csrf)}">
-<label for="username">Benutzername</label>
+<label for="username">{tr('ui.username')}</label>
 <input type="text" id="username" name="username" required value="{esc(u["username"]) if is_edit else ''}">
-<label for="role">Rolle</label>
+<label for="role">{tr('users.role_label')}</label>
 <select id="role" name="role">{role_options}</select>
 <label for="password">{'Neues Passwort (leer = unver\u00e4ndert)' if is_edit else 'Passwort'}</label>
 <input type="password" id="password" name="password" {'' if is_edit else 'required'} autocomplete="new-password">
-<button type="submit">Speichern</button>
-<a class="btn secondary" href="/users">Abbrechen</a>
+<button type="submit">{tr('ui.save')}</button>
+<a class="btn secondary" href="/users">{tr('ui.cancel')}</a>
 </form>
 </div>"""
 
@@ -1396,51 +1438,51 @@ class WebApp:
         if not self._require_admin(handler, user):
             return
         content = self._user_form('/users/new', csrf_token(self.secret, token), None)
-        self.send_html(handler, 200, self.page('Benutzer anlegen', content, user))
+        self.send_html(handler, 200, self.page(f'{tr("users.new_title")}', content, user))
 
     def route_user_new_post(self, handler, user, token, query, form) -> None:
         if not self._require_admin(handler, user):
             return
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         username = form.get('username', '').strip()
         password = form.get('password', '')
         role = form.get('role', 'user')
         if not username or not password:
-            content = f'<div class="error">Benutzername und Passwort sind Pflichtfelder.</div>' + \
+            content = f'<div class="error">{tr("err.user_pw_required")}</div>' + \
                 self._user_form('/users/new', csrf_token(self.secret, token), None)
-            self.send_html(handler, 400, self.page('Benutzer anlegen', content, user))
+            self.send_html(handler, 400, self.page(f'{tr("users.new_title")}', content, user))
             return
         try:
             uid = self.db.create_user(username, hash_password(password), role)
         except ValueError as e:
             content = f'<div class="error">{esc(e)}</div>' + \
                 self._user_form('/users/new', csrf_token(self.secret, token), None)
-            self.send_html(handler, 400, self.page('Benutzer anlegen', content, user))
+            self.send_html(handler, 400, self.page(f'{tr("users.new_title")}', content, user))
             return
         logger.info("Benutzer '%s' (ID %s, Rolle %s) von '%s' angelegt.", username, uid, role, user['username'])
-        self.redirect(handler, '/users?notice=' + (f"Benutzer '{username}' angelegt."))
+        self.redirect(handler, '/users?notice=' + (f"{tr('notice.user_prefix')}{username}{tr('notice.created_post')}"))
 
     def route_user_edit_get(self, handler, user, token, query, form, target_id: str) -> None:
         if not self._require_admin(handler, user):
             return
         target = self.db.get_user(int(target_id))
         if target is None:
-            self.send_html(handler, 404, self.page('Fehler', '<div class="card"><p>Benutzer nicht gefunden.</p></div>', user))
+            self.send_html(handler, 404, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.user_not_found")}</p></div>', user))
             return
         content = self._user_form(f'/users/{target_id}/edit', csrf_token(self.secret, token), dict(target))
-        self.send_html(handler, 200, self.page('Benutzer bearbeiten', content, user))
+        self.send_html(handler, 200, self.page(f'{tr("users.edit_title")}', content, user))
 
     def route_user_edit_post(self, handler, user, token, query, form, target_id: str) -> None:
         if not self._require_admin(handler, user):
             return
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         target = self.db.get_user(int(target_id))
         if target is None:
-            self.send_html(handler, 404, self.page('Fehler', '<div class="card"><p>Benutzer nicht gefunden.</p></div>', user))
+            self.send_html(handler, 404, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.user_not_found")}</p></div>', user))
             return
         role = form.get('role', 'user')
         password = form.get('password', '')
@@ -1453,30 +1495,30 @@ class WebApp:
         except ValueError as e:
             content = f'<div class="error">{esc(e)}</div>' + \
                 self._user_form(f'/users/{target_id}/edit', csrf_token(self.secret, token), dict(target))
-            self.send_html(handler, 400, self.page('Benutzer bearbeiten', content, user))
+            self.send_html(handler, 400, self.page(f'{tr("users.edit_title")}', content, user))
             return
         logger.info("Benutzer '%s' (ID %s) von '%s' aktualisiert.", target['username'], target['id'], user['username'])
-        self.redirect(handler, '/users?notice=' + (f"Benutzer '{target['username']}' gespeichert."))
+        self.redirect(handler, '/users?notice=' + (f"{tr('notice.user_prefix')}{target['username']}{tr('notice.saved_post')}"))
 
     def route_user_delete(self, handler, user, token, query, form, target_id: str) -> None:
         if not self._require_admin(handler, user):
             return
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ung\u00fcltiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         target = self.db.get_user(int(target_id))
         if target is None:
             self.redirect(handler, '/users')
             return
         if target['id'] == user['id']:
-            self.redirect(handler, '/users?notice=' + ('Du kannst dich nicht selbst l\u00f6schen.'))
+            self.redirect(handler, '/users?notice=' + (f'{tr("err.cannot_delete_self")}'))
             return
         if target['role'] == 'admin' and self.db.count_admins() <= 1:
-            self.redirect(handler, '/users?notice=' + ('Der letzte Admin kann nicht gel\u00f6scht werden.'))
+            self.redirect(handler, '/users?notice=' + (f'{tr("err.last_admin")}'))
             return
         self.db.delete_user(target['id'])
         logger.info("Benutzer '%s' (ID %s) von '%s' gel\u00f6scht.", target['username'], target['id'], user['username'])
-        self.redirect(handler, '/users?notice=' + (f"Benutzer '{target['username']}' gel\u00f6scht."))
+        self.redirect(handler, '/users?notice=' + (f"{tr('notice.user_prefix')}{target['username']}{tr('notice.deleted_post')}"))
 
     # ------------------------------------------------------------------
     # Routen: Logs
@@ -1486,7 +1528,7 @@ class WebApp:
         level = query.get('level', '')
         search = query.get('q', '').strip().lower()
         levels = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
-        options = '<option value="">Alle</option>' + ''.join(
+        options = f'<option value="">{tr("filter.all")}</option>' + ''.join(
             f'<option value="{l}"{" selected" if l == level else ""}>{l}</option>' for l in levels
         )
         entries = list(self.log_buffer.records)
@@ -1499,19 +1541,19 @@ class WebApp:
             f'<div class="logline loglevel-{esc(e["level"])}">'
             f'{esc(e["time"])} [{esc(e["level"])}] {esc(e["logger"])}: {esc(e["message"])}</div>'
             for e in entries[:500]
-        ) or '<p class="muted">Keine Log-Eintr\u00e4ge vorhanden.</p>'
+        ) or f'<p class="muted">{tr("logs.empty")}</p>'
         content = f"""
 <div class="card">
-<h1>Logs</h1>
+<h1>{tr('nav.logs')}</h1>
 <form method="get" action="/logs" style="display:flex;gap:0.5rem;align-items:end;flex-wrap:wrap">
 <label style="margin:0">Level <select name="level" style="width:auto">{options}</select></label>
-<label style="margin:0">Suche <input type="text" name="q" value="{esc(query.get('q', ''))}" style="width:16rem"></label>
-<button type="submit" style="margin-top:0">Filtern</button>
+<label style="margin:0">{tr('logs.search')} <input type="text" name="q" value="{esc(query.get('q', ''))}" style="width:16rem"></label>
+<button type="submit" style="margin-top:0">{tr('ui.filter')}</button>
 </form>
-<p class="muted">Die letzten {len(self.log_buffer.records)} Log-Eintr\u00e4ge (neueste zuerst).</p>
+<p class="muted">{tr('logs.entries_prefix')}{len(self.log_buffer.records)}{tr('logs.entries_suffix')}</p>
 <div style="background:#fff;border:1px solid #e4e6eb;border-radius:6px">{lines}</div>
 </div>"""
-        self.send_html(handler, 200, self.page('Logs', content, user))
+        self.send_html(handler, 200, self.page(f'{tr("nav.logs")}', content, user))
 
 
     def route_test_connection(self, handler, user, token, query, form) -> None:
@@ -1522,7 +1564,7 @@ class WebApp:
         (Auth vs. Erreichbarkeit vs. fehlender Ordner). Passwörter werden nicht zurückgegeben.
         """
         if not self.check_csrf(user, token, form):
-            self.send_json(handler, 403, {'error': 'Ungültiges CSRF-Token.'})
+            self.send_json(handler, 403, {'error': f'{tr("err.csrf")}'})
             return
         p_url = (form.get('paperless_base_url') or '').strip().rstrip('/')
         p_token = form.get('paperless_token') or ''
@@ -1539,17 +1581,17 @@ class WebApp:
 
         # --- Paperless testen ---
         if not p_url or not p_token:
-            result['paperless'] = {'ok': False, 'message': 'Basis-URL und API-Token fehlen.'}
+            result['paperless'] = {'ok': False, 'message': f'{tr("err.pl_missing")}'}
         elif not re.match(r'^https?://', p_url):
-            result['paperless'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+            result['paperless'] = {'ok': False, 'message': f'URL{tr("err.url_scheme_suffix")}.'}
         else:
             client = PaperlessClient(base_url=p_url, token=p_token, timeout=8)
             try:
                 client.check_connection()
-                result['paperless'] = {'ok': True, 'message': f'Verbindung zu {p_url} erfolgreich (Token gültig).'}
+                result['paperless'] = {'ok': True, 'message': f'{tr("err.pl_ok_prefix")}{p_url}{tr("err.pl_ok_suffix")}'}
             except PaperlessAuthError:
                 result['paperless'] = {'ok': False,
-                                       'message': 'Authentifizierung fehlgeschlagen — API-Token ist ungültig oder abgelaufen.'}
+                                       'message': f'{tr("err.pl_auth")}'}
             except PaperlessError as e:
                 result['paperless'] = {'ok': False,
                                        'message': classify_connection_error(e, p_url)}
@@ -1558,19 +1600,19 @@ class WebApp:
 
         # --- Nextcloud testen ---
         if not n_url or not n_user or not n_pass:
-            result['nextcloud'] = {'ok': False, 'message': 'Basis-URL, Benutzername und App-Passwort fehlen.'}
+            result['nextcloud'] = {'ok': False, 'message': f'{tr("err.nc_missing")}'}
         elif not re.match(r'^https?://', n_url):
-            result['nextcloud'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
+            result['nextcloud'] = {'ok': False, 'message': f'URL{tr("err.url_scheme_suffix")}.'}
         else:
             client = NextcloudClient(base_url=n_url, username=n_user, password=n_pass,
                                      watch_folder=normalize_watch_folder(folder), timeout=8,
                                      verify_ssl=n_verify)
             try:
                 client.check_connection()
-                result['nextcloud'] = {'ok': True, 'message': f'Verbindung zu {n_url} erfolgreich (Anmeldung OK).'}
+                result['nextcloud'] = {'ok': True, 'message': f'{tr("err.pl_ok_prefix")}{n_url} {tr("err.nc_ok")}'}
             except NextcloudAuthError:
                 result['nextcloud'] = {'ok': False,
-                                       'message': 'Anmeldung fehlgeschlagen — Benutzername oder App-Passwort ist falsch.'}
+                                       'message': f'{tr("err.nc_auth_bad")}'}
             except NextcloudError as e:
                 result['nextcloud'] = {'ok': False,
                                        'message': classify_nextcloud_error(e, n_url)}
@@ -1583,7 +1625,7 @@ class WebApp:
             result['watch_folder'] = {'ok': fstatus == 'ok', 'status': fstatus, 'message': fmessage}
         else:
             result['watch_folder'] = {'ok': False, 'status': 'skipped',
-                                      'message': 'Nicht geprüft (Nextcloud-Zugangsdaten fehlen).'}
+                                      'message': f'{tr("err.nc_not_checked")}'}
 
         logger.info("Verbindungstest durch '%s': paperless=%s, nextcloud=%s, ordner=%s",
                     user['username'], result['paperless'].get('ok'),
@@ -1719,21 +1761,21 @@ class WebApp:
     def route_connector_sync(self, handler, user, token, query, form, conn_id: str) -> None:
         """Startet eine einmalige Synchronisation für einen Connector (Besitzer oder Admin)."""
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ungültiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         conn = self._load_connector_for_user(user, conn_id)
         if conn is None:
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Connector nicht gefunden oder keine Berechtigung.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.conn_forbidden")}</p></div>', user))
             return
         if self.db.get_running_run(conn['id']) is not None:
-            self.redirect(handler, '/?notice=' + ('Für diesen Connector läuft bereits eine Synchronisation.'))
+            self.redirect(handler, '/?notice=' + (f'{tr("notice.sync_running")}'))
             return
         run_id = self.db.create_sync_run(conn['id'], conn['user_id'], trigger='webapp')
         logger.info("Sync-Lauf %s für Connector '%s' (ID %s) von '%s' gestartet.",
                     run_id, conn['name'], conn['id'], user['username'])
         thread = threading.Thread(target=self._run_sync, args=(run_id, conn), daemon=True)
         thread.start()
-        self.redirect(handler, '/syncs?notice=' + ('Synchronisation gestartet (siehe Sync-Verlauf).'))
+        self.redirect(handler, '/syncs?notice=' + (f'{tr("notice.sync_started")}'))
 
     def route_syncs(self, handler, user, token, query, form) -> None:
         """Zeigt den Sync-Verlauf — Benutzer sehen nur ihre eigenen Läufe, Admins alle."""
@@ -1758,9 +1800,9 @@ class WebApp:
         runs = self.db.list_sync_runs(user_id=filter_user_id, connector_id=filter_connector_id,
                                       trigger=filter_trigger, status=filter_status)
 
-        status_label = {'running': ('läuft', 'hint-warn'), 'success': ('erfolgreich', 'hint-ok'),
-                        'failed': ('fehlgeschlagen', 'hint-err')}
-        trigger_label = {'auto': 'automatisch', 'webapp': 'manuell (WebApp)', 'cli': 'CLI'}
+        status_label = {'running': (f'{tr("st.running")}', 'hint-warn'), 'success': (f'{tr("st.success")}', 'hint-ok'),
+                        'failed': (f'{tr("st.failed")}', 'hint-err')}
+        trigger_label = {'auto': f'{tr("trig.auto")}', 'webapp': f'{tr("trig.webapp")}', 'cli': 'CLI'}
         rows = []
         for r in runs:
             label, cls = status_label.get(r['status'], (r['status'], ''))
@@ -1770,7 +1812,7 @@ class WebApp:
                 errors = []
             error_html = ''
             if errors:
-                error_html = ('<details><summary>' + esc(f'{len(errors)} Fehler') + '</summary><pre '
+                error_html = ('<details><summary>' + esc(tr("syncs.errors_count", n=len(errors))) + '</summary><pre '
                               'style="white-space:pre-wrap;font-size:0.8rem">'
                               + esc('\n'.join(errors)) + '</pre></details>')
             rows.append(
@@ -1789,50 +1831,50 @@ class WebApp:
                 f'<td>{error_html}</td>'
                 '</tr>'
             )
-        owner_col = '<th>Benutzer</th>' if is_admin else ''
+        owner_col = f'<th>{tr("nav.users")}</th>' if is_admin else ''
         table = (
-            '<table><tr><th>ID</th><th>Gestartet</th><th>Connector</th>' + owner_col +
-            '<th>Status</th><th>Auslöser</th><th>Verarb.</th><th>Hochgel.</th><th>Papierkorb</th>'
-            '<th>Überspr.</th><th>Fehlgeschl.</th><th>Fehler</th></tr>'
+            f'<table><tr><th>ID</th><th>{tr("col.started")}</th><th>Connector</th>' + owner_col +
+            f'<th>{tr("col.status")}</th><th>{tr("col.trigger")}</th><th>{tr("col.processed")}</th><th>{tr("col.uploaded")}</th><th>{tr("col.trash")}</th>'
+            f'<th>{tr("col.skipped")}</th><th>{tr("col.failed")}</th><th>{tr("ui.error")}</th></tr>'
             + ''.join(rows) + '</table>'
             if rows else
-            '<p class="muted">Noch keine Synchronisationen. Starte eine über „Sync starten“ auf dem Dashboard.</p>'
+            f'<p class="muted">{tr("syncs.empty")}</p>'
         )
         # Filter-Formular: Benutzer (nur Admins), Connector, Auslöser, Status
         user_select = ''
         if is_admin:
-            options = '<option value="">Alle Benutzer</option>' + ''.join(
+            options = f'<option value="">{tr("filter.all_users")}</option>' + ''.join(
                 f'<option value="{u["id"]}"{" selected" if query.get("user") == str(u["id"]) else ""}>'
                 f'{esc(u["username"])}</option>'
                 for u in self.db.list_users()
             )
-            user_select = (f'<label style="margin:0">Benutzer '
+            user_select = (f'<label style="margin:0">{tr("nav.users")} '
                            f'<select name="user" style="width:auto">{options}</select></label>')
         own_connectors = self.db.list_connectors() if is_admin else self.db.list_connectors(user_id=user['id'])
-        conn_options = '<option value="">Alle Connectoren</option>' + ''.join(
+        conn_options = f'<option value="">{tr("filter.all_connectors")}</option>' + ''.join(
             f'<option value="{c["id"]}"{" selected" if f_connector == str(c["id"]) else ""}>'
             f'{esc(c["name"]) + (" (" + esc(c["owner"]) + ")") if is_admin else ""}</option>'
             for c in own_connectors
         )
-        trigger_options = '<option value="">Alle</option>' + ''.join(
+        trigger_options = f'<option value="">{tr("filter.all")}</option>' + ''.join(
             f'<option value="{t}"{" selected" if f_trigger == t else ""}>{esc(lbl)}</option>'
-            for t, lbl in (('auto', 'automatisch'), ('webapp', 'manuell (WebApp)'), ('cli', 'CLI'))
+            for t, lbl in (('auto', f'{tr("trig.auto")}'), ('webapp', f'{tr("trig.webapp")}'), ('cli', 'CLI'))
         )
-        status_options = '<option value="">Alle</option>' + ''.join(
+        status_options = f'<option value="">{tr("filter.all")}</option>' + ''.join(
             f'<option value="{s}"{" selected" if f_status == s else ""}>{esc(lbl)}</option>'
-            for s, lbl in (('running', 'läuft'), ('success', 'erfolgreich'), ('failed', 'fehlgeschlagen'))
+            for s, lbl in (('running', f'{tr("st.running")}'), ('success', f'{tr("st.success")}'), ('failed', f'{tr("st.failed")}'))
         )
         filter_html = (f'<form method="get" action="/syncs" style="display:inline-flex;gap:0.5rem;align-items:center;flex-wrap:wrap">'
                        + user_select +
                        f'<label style="margin:0">Connector <select name="connector" style="width:auto">{conn_options}</select></label>'
-                       f'<label style="margin:0">Auslöser <select name="trigger" style="width:auto">{trigger_options}</select></label>'
-                       f'<label style="margin:0">Status <select name="status" style="width:auto">{status_options}</select></label>'
-                       f'<button type="submit" style="margin-top:0" class="small">Filtern</button>'
-                       f'<a class="btn secondary small" href="/syncs">Zurücksetzen</a></form>')
-        content = (f'<div class="card card-fit"><h1>Sync-Verlauf</h1>{filter_html}'
+                       f'<label style="margin:0">{tr("col.trigger")} <select name="trigger" style="width:auto">{trigger_options}</select></label>'
+                       f'<label style="margin:0">{tr("col.status")} <select name="status" style="width:auto">{status_options}</select></label>'
+                       f'<button type="submit" style="margin-top:0" class="small">{tr("ui.filter")}</button>'
+                       f'<a class="btn secondary small" href="/syncs">{tr("ui.reset")}</a></form>')
+        content = (f'<div class="card card-fit"><h1>{tr("nav.syncs")}</h1>{filter_html}'
                    f'<p class="muted">{"Alle Synchronisationen aller Benutzer." if is_admin and filter_user_id is None else "Nur deine eigenen Synchronisationen."} Neueste zuerst.</p>'
                    f'<div class="table-wrap">{table}</div></div>')
-        self.send_html(handler, 200, self.page('Sync-Verlauf', content, user, notice=notice))
+        self.send_html(handler, 200, self.page(f'{tr("nav.syncs")}', content, user, notice=notice))
 
     # ------------------------------------------------------------------
     # Routen: systemweite Konfiguration (nur Admins)
@@ -1853,7 +1895,7 @@ class WebApp:
                 lock_fields = [f for f in fields if f[0] == 'lock_base_urls']
                 rest_fields = [f for f in fields if f[0] != 'lock_base_urls']
                 for field, label, ftype, default in lock_fields:
-                    lock_card = self._config_field_card('Systemweit & Sicherheit', [field, label, ftype, default], config, section)
+                    lock_card = self._config_field_card(tr('config.security_title'), [field, label, ftype, default], config, section)
                 fields = rest_fields
                 if not fields:
                     continue
@@ -1862,6 +1904,7 @@ class WebApp:
                 name = f'{section}.{field}'
                 value = _config_value(config, section, field, default)
                 fid = f'f_{section}_{field}'
+                label = tr('cfg.' + section + '.' + field)
                 if ftype == 'checkbox':
                     checked = ' checked' if value is True else ''
                     rows.append(
@@ -1886,8 +1929,9 @@ class WebApp:
                     rows.append(
                         f'<label for="{fid}">{esc(label)}</label>'
                         f'<input type="text" id="{fid}" name="{esc(name)}" value="{esc(value)}">')
+            sec_title = tr('cfgsec.' + section)
             cards.append(
-                f'<div class="card"><h2>{esc(title)}</h2>{"".join(rows)}</div>')
+                f'<div class="card"><h2>{esc(sec_title)}</h2>{"".join(rows)}</div>')
         if lock_card:
             cards.insert(0, lock_card)  # URL-Sperre als eigener Punkt ganz oben
         return ''.join(cards)
@@ -1898,6 +1942,7 @@ class WebApp:
         name = f'{section}.{field}'
         value = _config_value(config, section, field, default)
         fid = f'f_{section}_{field}'
+        label = tr(f'cfg.{section}.{field}')
         if ftype == 'checkbox':
             checked = ' checked' if value is True else ''
             row = (f'<label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">'
@@ -1926,30 +1971,30 @@ class WebApp:
                     config = parsed
             except yaml.YAMLError:
                 config = {}
-        status_note = (f'Datei: <code>{esc(path)}</code>'
-                       + ('' if exists else ' <span class="muted">(existiert noch nicht, wird beim Speichern angelegt)</span>'))
+        status_note = (f'{tr("config.file")} <code>{esc(path)}</code>'
+                       + ('' if exists else f' <span class="muted">({tr("config.not_exists")})</span>'))
         body = f"""
 <div class="card">
-<h1>Konfiguration (config.yaml)</h1>
-<p class="muted">Systemweite Konfiguration für <code>watch</code>/<code>sync</code>/<code>test</code> und die WebApp. {status_note}</p>
+<h1>{tr('nav.config')} (config.yaml)</h1>
+<p class="muted">{tr('config.intro')}<code>watch</code>/<code>sync</code>/<code>test</code>{tr("config.intro_suffix")}{status_note}</p>
 </div>
 <form method="post" action="/config">
 <input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
 {self._config_form_html(config, csrf_token(self.secret, token))}
 <div class="card">
-<button type="submit">Speichern</button>
+<button type="submit">{tr('ui.save')}</button>
 </div>
-<details class="card"><summary>Rohes YAML anzeigen (nur lesen)</summary>
+<details class="card"><summary>{tr('config.raw_yaml')}</summary>
 <pre style="white-space:pre-wrap;font-size:0.8rem">{esc(raw_yaml)}</pre></details>
 </form>"""
-        self.send_html(handler, 200, self.page('Konfiguration', body, user, notice=notice, error=error))
+        self.send_html(handler, 200, self.page(f'{tr("nav.config")}', body, user, notice=notice, error=error))
 
     def route_config_post(self, handler, user, token, query, form) -> None:
         """Speichert die config.yaml aus dem strukturierten Formular (nur Admins, CSRF, atomar)."""
         if not self._require_admin(handler, user):
             return
         if not self.check_csrf(user, token, form):
-            self.send_html(handler, 403, self.page('Fehler', '<div class="card"><p>Ungültiges CSRF-Token.</p></div>', user))
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
             return
         path = self.config_path
 
@@ -1962,7 +2007,7 @@ class WebApp:
                 if isinstance(parsed, dict):
                     existing = parsed
             except yaml.YAMLError as e:
-                self.redirect(handler, '/config?error=' + (f'Bestehende Datei ist ungültiges YAML: {e}'))
+                self.redirect(handler, '/config?error=' + (f'{tr("err.existing_invalid_yaml")}{e}'))
                 return
 
         new_config, errors = _parse_config_form(form)
@@ -1983,13 +2028,13 @@ class WebApp:
             content = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
             check = yaml.safe_load(content)
         except yaml.YAMLError as e:
-            self.redirect(handler, '/config?error=' + (f'Ungültiges YAML: {e}'))
+            self.redirect(handler, '/config?error=' + (f'{tr("err.invalid_yaml")}{e}'))
             return
         if not isinstance(check, dict):
-            self.redirect(handler, '/config?error=' + ('Die Konfiguration muss ein YAML-Dictionary sein.'))
+            self.redirect(handler, '/config?error=' + (f'{tr("err.not_dict")}'))
             return
         if len(content.encode('utf-8')) > self.MAX_CONFIG_SIZE:
-            self.redirect(handler, '/config?error=' + ('Datei zu groß (max. 1 MB).'))
+            self.redirect(handler, '/config?error=' + (f'{tr("err.file_too_big")}'))
             return
 
         # Atomar schreiben (tempäre Datei + rename)
@@ -2001,13 +2046,13 @@ class WebApp:
             os.replace(tmp, path)
         except OSError as e:
             logger.error("Admin '%s': Schreiben von %s fehlgeschlagen: %s", user['username'], path, e)
-            self.redirect(handler, '/config?error=' + (f'Schreiben fehlgeschlagen: {e}'))
+            self.redirect(handler, '/config?error=' + (f'{tr("err.write_failed")}{e}'))
             return
         logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
         # Änderungen sofort übernehmen (ohne Neustart): webapp.allowed_ips + URL-Sperre
         self.reload_config_settings()
 
-        self.redirect(handler, '/config?notice=' + ('Konfiguration gespeichert.'))
+        self.redirect(handler, '/config?notice=' + (f'{tr("notice.config_saved")}'))
 
 
 def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:

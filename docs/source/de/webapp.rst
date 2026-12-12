@@ -54,6 +54,10 @@ Funktionen
   Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
   Status, Statistiken und Fehlern protokolliert. Die Liste ist serverseitig
   filterbar nach Connector, Auslöser (automatisch/manuell) und Status
+- **Sprache (DE/EN)**: rechts oben in der Kopfzeile neben „Abmelden“ kann per Dropdown
+  zwischen Deutsch und Englisch gewechselt werden. Standard ist **Englisch**. Die Wahl
+  wird pro Benutzer persistent gespeichert (auch nach dem Logout für den nächsten Login);
+  zusätzlich wird ein Cookie gesetzt, damit die Login-Seite die zuletzt gewählte Sprache verwendet
 - **Automatischer Sync**: Connectoren synchronisieren standardmäßig automatisch im
   konfigurierten Scanintervall (`sync.poll_interval` in der `config.yaml`); pro
   Connector über die Checkbox „Automatisch synchronisieren“ abschaltbar (dann nur
