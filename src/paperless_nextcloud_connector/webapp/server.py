@@ -1694,9 +1694,22 @@ class WebApp:
     MAX_CONFIG_SIZE = 1_000_000  # 1 MB Schutz gegen riesige Uploads
 
     def _config_form_html(self, config: dict, csrf: str) -> str:
-        """Rendert das strukturierte Konfigurationsformular (Sektionen mit benannten Feldern)."""
+        """Rendert das strukturierte Konfigurationsformular (Sektionen mit benannten Feldern).
+
+        Die URL-Sperre (webapp.lock_base_urls) wird als eigener Punkt ganz oben gerendert.
+        """
         cards = []
+        lock_card = ''
         for section, title, fields in CONFIG_SCHEMA:
+            if section == 'webapp':
+                # lock_base_urls als eigener Top-Block (wird vor alle Karten gestellt)
+                lock_fields = [f for f in fields if f[0] == 'lock_base_urls']
+                rest_fields = [f for f in fields if f[0] != 'lock_base_urls']
+                for field, label, ftype, default in lock_fields:
+                    lock_card = self._config_field_card('Systemweit & Sicherheit', [field, label, ftype, default], config, section)
+                fields = rest_fields
+                if not fields:
+                    continue
             rows = []
             for field, label, ftype, default in fields:
                 name = f'{section}.{field}'
@@ -1728,7 +1741,24 @@ class WebApp:
                         f'<input type="text" id="{fid}" name="{esc(name)}" value="{esc(value)}">')
             cards.append(
                 f'<div class="card"><h2>{esc(title)}</h2>{"".join(rows)}</div>')
+        if lock_card:
+            cards.insert(0, lock_card)  # URL-Sperre als eigener Punkt ganz oben
         return ''.join(cards)
+
+    def _config_field_card(self, title: str, field_tuple, config: dict, section: str) -> str:
+        """Rendert eine einzelne Konfigurationskarte (z.B. für den Top-Block URL-Sperre)."""
+        field, label, ftype, default = field_tuple
+        name = f'{section}.{field}'
+        value = _config_value(config, section, field, default)
+        fid = f'f_{section}_{field}'
+        if ftype == 'checkbox':
+            checked = ' checked' if value is True else ''
+            row = (f'<label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">'
+                   f'<input type="checkbox" id="{fid}" name="{esc(name)}"{checked}> {esc(label)}</label>')
+        else:
+            row = (f'<label for="{fid}">{esc(label)}</label>'
+                   f'<input type="text" id="{fid}" name="{esc(name)}" value="{esc(value)}">')
+        return f'<div class="card"><h2>{esc(title)}</h2>{row}</div>'
 
     def route_config_get(self, handler, user, token, query, form) -> None:
         """Zeigt die systemweite config.yaml als strukturiertes Formular an (nur Admins)."""
