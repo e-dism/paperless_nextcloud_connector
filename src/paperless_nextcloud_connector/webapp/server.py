@@ -212,7 +212,8 @@ CONNECTOR_FORM_JS = """
       nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
       nextcloud_username: document.getElementById('nextcloud_username').value,
       nextcloud_password: document.getElementById('nextcloud_password').value,
-      watch_folder: folder.value
+      watch_folder: folder.value,
+      nextcloud_verify_ssl: document.getElementById('nextcloud_verify_ssl').checked ? 'on' : ''
     });
     setHint('Prüfe Ordner in Nextcloud ...', 'muted');
     fetch('/api/nextcloud/check-folder', {
@@ -234,7 +235,8 @@ CONNECTOR_FORM_JS = """
             nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
             nextcloud_username: document.getElementById('nextcloud_username').value,
             nextcloud_password: document.getElementById('nextcloud_password').value,
-            watch_folder: folder.value
+            watch_folder: folder.value,
+            nextcloud_verify_ssl: document.getElementById('nextcloud_verify_ssl').checked ? 'on' : ''
           });
           setHint('Lege Ordner an ...', 'muted');
           fetch('/api/nextcloud/create-folder', {
@@ -296,7 +298,8 @@ CONNECTOR_FORM_JS = """
         nextcloud_base_url: document.getElementById('nextcloud_base_url').value,
         nextcloud_username: document.getElementById('nextcloud_username').value,
         nextcloud_password: document.getElementById('nextcloud_password').value,
-        watch_folder: folder.value
+        watch_folder: folder.value,
+        nextcloud_verify_ssl: document.getElementById('nextcloud_verify_ssl').checked ? 'on' : ''
       });
       testBtn.disabled = true;
       testRes.innerHTML = '<div class="res-line" style="background:#f0f2f5">Teste Verbindungen ...</div>';
@@ -403,6 +406,23 @@ def _parse_config_form(form: dict) -> tuple[dict, list[str]]:
                 sec[field] = raw if raw is not None else ''
         config[section] = sec
     return config, errors
+
+
+def classify_nextcloud_error(e: Exception) -> str:
+    """Wandelt einen Nextcloud-Fehler in eine aussagekräftige Ursache um (SSL/DNS/Port/Erreichbarkeit)."""
+    msg = str(e)
+    low = msg.lower()
+    if 'ssl' in low or 'certificate' in low:
+        return (f"SSL-Problem: {msg} — Zertifikat nicht valide? Dann am Connector "
+                f"\u201eSSL prüfen\u201c deaktivieren (verify_ssl=false).")
+    if 'getaddrinfo' in low or 'name or service not known' in low or 'nodename' in low or 'dns' in low:
+        return (f"DNS-Problem: Hostname nicht auflösbar (im Container prüfen: "
+                f"getent hosts <hostname>). Fehler: {msg}")
+    if 'connection refused' in low:
+        return f"Verbindung verweigert (Port/Firewall prüfen): {msg}"
+    if 'timed out' in low or 'timeout' in low:
+        return f"Zeitüberschreitung (Host erreichbar? Route/Firewall?): {msg}"
+    return f"Nicht erreichbar: {msg}"
 
 
 class RingBufferHandler(logging.Handler):
@@ -634,6 +654,12 @@ class WebApp:
         nextcloud_value = locked_nextcloud or c.get('nextcloud_base_url', '')
         paperless_lock_attr = 'disabled' if locked_paperless else ''
         nextcloud_lock_attr = 'disabled' if locked_nextcloud else ''
+        # verify_ssl-Default: bestehender Connector-Wert, sonst systemweiter Default aus config.yaml
+        if c and 'verify_ssl' in c:
+            verify_ssl_val = bool(c['verify_ssl'])
+        else:
+            verify_ssl_val = self.webapp_config.nextcloud_verify_ssl
+        verify_ssl_checked = ' checked' if verify_ssl_val else ''
         paperless_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
                                if locked_paperless else '')
         nextcloud_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
@@ -684,6 +710,9 @@ class WebApp:
 <input type="text" id="watch_folder" name="watch_folder" required
        placeholder="/Paperless-Uploads" value="{esc(c.get('watch_folder', '/'))}">
 <div><span id="watch_folder_hint" class="muted"></span></div>
+<label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">
+<input type="checkbox" id="nextcloud_verify_ssl" name="nextcloud_verify_ssl"{verify_ssl_checked}>
+ SSL-Zertifikat prüfen (deaktivieren bei selbstsigniertem Zertifikat im lokalen Netzwerk)</label>
 {hint}
 <button type="submit">Speichern</button>
 <button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
@@ -817,7 +846,7 @@ class WebApp:
         return verify_csrf(self.secret, session_token, form.get('csrf', ''))
 
     def check_folder_exists(self, base_url: str, username: str, password: str,
-                            folder: str, timeout: int = 8) -> tuple[str, str]:
+                            folder: str, timeout: int = 8, verify_ssl: bool = True) -> tuple[str, str]:
         """Prüft per WebDAV, ob ein Ordner in Nextcloud existiert.
 
         Args:
@@ -839,6 +868,7 @@ class WebApp:
             password=password,
             watch_folder=folder,
             timeout=timeout,
+            verify_ssl=verify_ssl,
         )
         try:
             if client.folder_exists(folder):
@@ -847,7 +877,7 @@ class WebApp:
         except NextcloudAuthError as e:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
-            return 'error', f"Nextcloud nicht erreichbar: {e}"
+            return 'error', classify_nextcloud_error(e)
         finally:
             client.close()
 
@@ -941,6 +971,7 @@ class WebApp:
         data['nextcloud_password'] = (form.get('nextcloud_password') or '').strip()
         data['watch_folder'] = normalize_watch_folder(data['watch_folder'])
         data['paperless_tags'] = parse_tags(form.get('paperless_tags', ''))
+        data['verify_ssl'] = 'nextcloud_verify_ssl' in form
         for key in required:
             if not data[key]:
                 errors.append(f"Pflichtfeld fehlt: {key}")
@@ -982,12 +1013,14 @@ class WebApp:
             # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
             fstatus, fmessage = self.check_folder_exists(
                 data['nextcloud_base_url'], data['nextcloud_username'],
-                data['nextcloud_password'], data['watch_folder'])
+                data['nextcloud_password'], data['watch_folder'],
+                verify_ssl=data.get('verify_ssl', True))
             if fstatus == 'not_found':
                 # Ordner fehlt -> automatisch in Nextcloud anlegen
                 cstatus, cmessage = self.create_remote_folder(
                     data['nextcloud_base_url'], data['nextcloud_username'],
-                    data['nextcloud_password'], data['watch_folder'])
+                    data['nextcloud_password'], data['watch_folder'],
+                    verify_ssl=data.get('verify_ssl', True))
                 if cstatus in ('created', 'already_exists'):
                     logger.info("Ordner '%s' beim Anlegen automatisch erstellt (%s).",
                                 data['watch_folder'], cstatus)
@@ -1016,6 +1049,7 @@ class WebApp:
             nextcloud_password=data['nextcloud_password'],
             watch_folder=data['watch_folder'],
             paperless_tags=data['paperless_tags'],
+            verify_ssl=data.get('verify_ssl', True),
         )
         owner = self.db.get_user(owner_id)
         logger.info("Connector '%s' (ID %s) angelegt f\u00fcr Benutzer '%s' von '%s'.",
@@ -1061,12 +1095,14 @@ class WebApp:
             # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
             fstatus, fmessage = self.check_folder_exists(
                 data['nextcloud_base_url'], data['nextcloud_username'],
-                data['nextcloud_password'], data['watch_folder'])
+                data['nextcloud_password'], data['watch_folder'],
+                verify_ssl=data.get('verify_ssl', True))
             if fstatus == 'not_found':
                 # Ordner fehlt -> automatisch in Nextcloud anlegen
                 cstatus, cmessage = self.create_remote_folder(
                     data['nextcloud_base_url'], data['nextcloud_username'],
-                    data['nextcloud_password'], data['watch_folder'])
+                    data['nextcloud_password'], data['watch_folder'],
+                    verify_ssl=data.get('verify_ssl', True))
                 if cstatus in ('created', 'already_exists'):
                     logger.info("Ordner '%s' beim Speichern automatisch erstellt (%s).",
                                 data['watch_folder'], cstatus)
@@ -1094,6 +1130,7 @@ class WebApp:
             nextcloud_password=data['nextcloud_password'],
             watch_folder=data['watch_folder'],
             paperless_tags=data['paperless_tags'],
+            verify_ssl=data.get('verify_ssl', True),
         )
         logger.info("Connector '%s' (ID %s) von '%s' aktualisiert.", data['name'], conn['id'], user['username'])
         self.redirect(handler, '/?notice=' + ('Connector erfolgreich gespeichert.'))
@@ -1111,7 +1148,7 @@ class WebApp:
         self.redirect(handler, '/?notice=' + ('Connector gel\u00f6scht.'))
 
     def create_remote_folder(self, base_url: str, username: str, password: str,
-                             folder: str, timeout: int = 8) -> tuple[str, str]:
+                             folder: str, timeout: int = 8, verify_ssl: bool = True) -> tuple[str, str]:
         """Legt einen Ordner in Nextcloud an, falls er fehlt.
 
         Returns:
@@ -1124,6 +1161,7 @@ class WebApp:
             password=password,
             watch_folder=folder,
             timeout=timeout,
+            verify_ssl=verify_ssl,
         )
         try:
             if client.folder_exists(folder):
@@ -1135,7 +1173,7 @@ class WebApp:
         except NextcloudAuthError as e:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
-            return 'error', f"Ordner konnte nicht angelegt werden: {e}"
+            return 'error', f"Ordner konnte nicht angelegt werden. {classify_nextcloud_error(e)}"
         finally:
             client.close()
 
@@ -1153,13 +1191,14 @@ class WebApp:
         password = form.get('nextcloud_password') or ''
         folder = (form.get('watch_folder') or '').strip()
         base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
+        verify_ssl = 'nextcloud_verify_ssl' in form
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
                 'message': 'Bitte Nextcloud-URL, Benutzername, App-Passwort und Ordner ausfüllen.',
             })
             return
-        status, message = self.create_remote_folder(base_url, username, password, folder)
+        status, message = self.create_remote_folder(base_url, username, password, folder, verify_ssl=verify_ssl)
         logger.info("Ordner-Anlage durch '%s': %s -> %s", user['username'], folder, status)
         self.send_json(handler, 200, {
             'status': status,
@@ -1182,6 +1221,7 @@ class WebApp:
         folder = (form.get('watch_folder') or '').strip()
         # Systemweite URL-Sperre serverseitig erzwingen
         base_url = self.apply_locked_urls({'nextcloud_base_url': base_url})['nextcloud_base_url']
+        verify_ssl = 'nextcloud_verify_ssl' in form
         if not base_url or not username or not password or not folder:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
@@ -1194,7 +1234,7 @@ class WebApp:
                 'message': 'Die Nextcloud-URL muss mit http:// oder https:// beginnen.',
             })
             return
-        status, message = self.check_folder_exists(base_url, username, password, folder)
+        status, message = self.check_folder_exists(base_url, username, password, folder, verify_ssl=verify_ssl)
         logger.info("Live-Ordnerprüfung durch '%s': %s -> %s", user['username'], folder, status)
         self.send_json(handler, 200, {
             'status': status,
@@ -1401,6 +1441,7 @@ class WebApp:
         p_url, n_url = locked['paperless_base_url'], locked['nextcloud_base_url']
         n_user = (form.get('nextcloud_username') or '').strip()
         n_pass = form.get('nextcloud_password') or ''
+        n_verify = 'nextcloud_verify_ssl' in form
         folder = (form.get('watch_folder') or '').strip()
 
         result: dict = {'paperless': {}, 'nextcloud': {}, 'watch_folder': {}}
@@ -1431,7 +1472,8 @@ class WebApp:
             result['nextcloud'] = {'ok': False, 'message': 'URL muss mit http:// oder https:// beginnen.'}
         else:
             client = NextcloudClient(base_url=n_url, username=n_user, password=n_pass,
-                                     watch_folder=normalize_watch_folder(folder), timeout=8)
+                                     watch_folder=normalize_watch_folder(folder), timeout=8,
+                                     verify_ssl=n_verify)
             try:
                 client.check_connection()
                 result['nextcloud'] = {'ok': True, 'message': f'Verbindung zu {n_url} erfolgreich (Anmeldung OK).'}
@@ -1440,13 +1482,13 @@ class WebApp:
                                        'message': 'Anmeldung fehlgeschlagen — Benutzername oder App-Passwort ist falsch.'}
             except NextcloudError as e:
                 result['nextcloud'] = {'ok': False,
-                                       'message': f'Nicht erreichbar oder Ordner nicht lesbar: {e}'}
+                                       'message': classify_nextcloud_error(e)}
             finally:
                 client.close()
 
         # --- Watch-Ordner separat prüfen (nur wenn Nextcloud-Grundlagen ok) ---
         if n_url and n_user and n_pass and folder and re.match(r'^https?://', n_url):
-            fstatus, fmessage = self.check_folder_exists(n_url, n_user, n_pass, folder)
+            fstatus, fmessage = self.check_folder_exists(n_url, n_user, n_pass, folder, verify_ssl=n_verify)
             result['watch_folder'] = {'ok': fstatus == 'ok', 'status': fstatus, 'message': fmessage}
         else:
             result['watch_folder'] = {'ok': False, 'status': 'skipped',
@@ -1474,6 +1516,7 @@ class WebApp:
                 username=conn['nextcloud_username'],
                 password=conn['nextcloud_password'],
                 watch_folder=conn['watch_folder'],
+                verify_ssl=bool(conn.get('verify_ssl', 1)),
             ),
             sync=SyncConfig(upload_tags=tags),
         )

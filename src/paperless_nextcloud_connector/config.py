@@ -113,6 +113,7 @@ class WebappConfig:
     lock_base_urls: bool = False
     paperless_base_url: str = ""
     nextcloud_base_url: str = ""
+    nextcloud_verify_ssl: bool = True
 
 
 @dataclass
@@ -365,11 +366,15 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
             return sec['base_url'].rstrip('/')
         return ''
 
+    nc = raw_config.get('nextcloud')
+    nc_verify_ssl = bool(nc.get('verify_ssl', True)) if isinstance(nc, dict) else True
+
     return WebappConfig(
         allowed_ips=[str(ip) for ip in allowed_ips],
         lock_base_urls=bool(data.get('lock_base_urls', False)),
         paperless_base_url=_base_url('paperless'),
         nextcloud_base_url=_base_url('nextcloud'),
+        nextcloud_verify_ssl=nc_verify_ssl,
     )
 
 
