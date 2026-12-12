@@ -149,8 +149,10 @@ die Python-Abhängigkeiten mit `uv sync --no-dev` und startet die Services neu
 # Vom Proxmox-Host aus
 pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
 
-# Oder direkt im Container
-cd /opt/paperless-nextcloud-connector && ./deploy/update
+# Oder im Container — der Befehl `update` ist im PATH installiert (/usr/local/bin/update)
+pct exec 150 -- update
+# bzw. direkt in der Container-Shell:
+update
 ```
 
 ## Systemd-Service

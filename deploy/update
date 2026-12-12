@@ -6,7 +6,8 @@
 # Ausführung IM Container (z.B. vom Proxmox-Host aus):
 #   pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
 #
-# oder im Container direkt:
+# oder im Container direkt (Befehl 'update' ist im PATH installiert):
+#   update
 #   cd /opt/paperless-nextcloud-connector && ./deploy/update
 #
 # Was passiert:

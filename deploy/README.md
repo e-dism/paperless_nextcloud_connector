@@ -154,8 +154,10 @@ Python dependencies with `uv sync --no-dev` and restarts the services
 # From the Proxmox host
 pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
 
-# Or inside the container
-cd /opt/paperless-nextcloud-connector && ./deploy/update
+# Or inside the container — the `update` command is installed in PATH (/usr/local/bin/update)
+pct exec 150 -- update
+# or directly in the container shell:
+update
 ```
 
 ## Systemd service

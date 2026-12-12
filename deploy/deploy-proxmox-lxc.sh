@@ -684,6 +684,19 @@ fi
 log "Repository übertragen nach $CONTAINER_APP_DIR"
 
 # =============================================================================
+# 3b. update-Befehl im Container installieren (/usr/local/bin/update)
+# =============================================================================
+pct exec "$CTID" -- bash -c "
+    cat > /usr/local/bin/update << 'WRAPEOF'
+#!/usr/bin/env bash
+# Aktualisiert den paperless-nextcloud-connector im Container (GitHub main).
+exec '$CONTAINER_APP_DIR/deploy/update' "\$@"
+WRAPEOF
+    chmod 755 /usr/local/bin/update
+"
+log "Befehl 'update' installiert (/usr/local/bin/update -> $CONTAINER_APP_DIR/deploy/update)"
+
+# =============================================================================
 # 4. Konfiguration übertragen (.env und config.yaml)
 # =============================================================================
 if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
