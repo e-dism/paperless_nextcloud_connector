@@ -53,6 +53,11 @@ Funktionen
   alle Läufe inkl. Benutzer-Filter. Pro Connector kann eine einmalige
   Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
   Status, Statistiken und Fehlern protokolliert
+- **Automatischer Sync**: Connectoren synchronisieren standardmäßig automatisch im
+  konfigurierten Scanintervall (`sync.poll_interval` in der `config.yaml`); pro
+  Connector über die Checkbox „Automatisch synchronisieren“ abschaltbar (dann nur
+  manuell über „Sync starten“). Der Auslöser („automatisch“ / „manuell (WebApp)“)
+  ist im Sync-Verlauf sichtbar
 - **Konfiguration** (Tab „Konfiguration“, nur Admins): systemweite `config.yaml`
   als **strukturiertes Formular** bearbeiten — jede Variable als eigenes Eingabefeld
   mit Bezeichnung/Beschreibung ( gruppiert nach paperless / nextcloud / sync /
