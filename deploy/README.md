@@ -146,7 +146,8 @@ journalctl -u paperless-connector-webapp -f
 
 The `deploy/update` script runs **inside the container** and updates the
 connector to the current version from GitHub (branch `main`), refreshes the
-Python dependencies with `uv sync --no-dev` and restarts the service.
+Python dependencies with `uv sync --no-dev` and restarts the services
+(`paperless-connector.service` and, if installed, `paperless-connector-webapp.service`).
 `config.yaml` and `.env` are kept (they are git-ignored).
 
 ```bash
