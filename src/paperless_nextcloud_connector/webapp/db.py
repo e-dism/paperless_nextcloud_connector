@@ -374,6 +374,20 @@ class Database:
             )
             return cur.fetchone()
 
+    def latest_sync_run(self, connector_id: int, status: str | None = None) -> sqlite3.Row | None:
+        """Neuester Sync-Lauf eines Connectors (optional gefiltert nach Status)."""
+        with self._lock:
+            if status is None:
+                cur = self._conn.execute(
+                    "SELECT * FROM sync_runs WHERE connector_id = ? ORDER BY id DESC LIMIT 1",
+                    (connector_id,))
+            else:
+                cur = self._conn.execute(
+                    "SELECT * FROM sync_runs WHERE connector_id = ? AND status = ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (connector_id, status))
+            return cur.fetchone()
+
     def list_sync_runs(self, user_id: int | None = None, limit: int = 100) -> list[sqlite3.Row]:
         """Listet Sync-Läufe — für Benutzer nur die eigenen, für Admins alle.
 

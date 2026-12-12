@@ -114,6 +114,7 @@ class WebappConfig:
     paperless_base_url: str = ""
     nextcloud_base_url: str = ""
     nextcloud_verify_ssl: bool = True
+    sync_poll_interval: int = 10
 
 
 @dataclass
@@ -369,12 +370,19 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
     nc = raw_config.get('nextcloud')
     nc_verify_ssl = bool(nc.get('verify_ssl', True)) if isinstance(nc, dict) else True
 
+    sync_sec = raw_config.get('sync')
+    try:
+        sync_poll = int(sync_sec.get('poll_interval', 10)) if isinstance(sync_sec, dict) else 10
+    except (ValueError, TypeError):
+        sync_poll = 10
+
     return WebappConfig(
         allowed_ips=[str(ip) for ip in allowed_ips],
         lock_base_urls=bool(data.get('lock_base_urls', False)),
         paperless_base_url=_base_url('paperless'),
         nextcloud_base_url=_base_url('nextcloud'),
         nextcloud_verify_ssl=nc_verify_ssl,
+        sync_poll_interval=sync_poll,
     )
 
 
