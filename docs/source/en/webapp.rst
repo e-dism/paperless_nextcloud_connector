@@ -48,9 +48,13 @@ Features
   own synchronisation runs (enforced server-side); admins see all runs
   including a user filter. A one-off sync can be triggered per connector via
   "Start sync"; every run is logged with status, statistics and errors
-- **Configuration** (tab "Configuration", admins only): edit the
-  system-wide `config.yaml` directly in the browser. On save it is validated
-  as YAML and written atomically. Non-admins get 403
+- **Configuration** (tab "Configuration", admins only): edit the system-wide
+  `config.yaml` as a **structured form** — every variable as its own input field
+  with label/description (grouped by paperless / nextcloud / sync / logging /
+  webapp; checkboxes for booleans, number fields, lists as comma-separated).
+  Unknown keys of the file are preserved; the raw YAML is available in a
+  collapsible view. Saving: atomic, YAML-validated, invalid numbers rejected.
+  Non-admins get 403
 
 Roles and permissions
 =====================

@@ -52,8 +52,12 @@ Funktionen
   Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
   Status, Statistiken und Fehlern protokolliert
 - **Konfiguration** (Tab „Konfiguration“, nur Admins): systemweite `config.yaml`
-  direkt im Browser bearbeiten. Beim Speichern wird geprüft, ob die Datei
-  gültiges YAML ist; das Schreiben erfolgt atomar. Nicht-Admins erhalten 403
+  als **strukturiertes Formular** bearbeiten — jede Variable als eigenes Eingabefeld
+  mit Bezeichnung/Beschreibung ( gruppiert nach paperless / nextcloud / sync /
+  logging / webapp; Checkboxen für Booleans, Zahlenfelder, Listen als kommagetrennt).
+  Unbekannte Schlüssel der Datei bleiben erhalten; das Roh-YAML ist aufklappbar
+  einsehbar. Speichern: atomar, YAML-validiert, ungültige Zahlen werden abgelehnt.
+  Nicht-Admins erhalten 403
 
 Rollen und Berechtigungen
 ==========================
