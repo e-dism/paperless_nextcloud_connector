@@ -141,15 +141,18 @@ systemctl restart paperless-connector
 
 Das Skript `deploy/update` wird **im Container** ausgeführt und aktualisiert
 den Connector auf die aktuelle Version von GitHub (Branch `main`), erneuert
-die Python-Abhängigkeiten mit `uv sync --no-dev` und startet den Service neu.
+die Python-Abhängigkeiten mit `uv sync --no-dev` und startet die Services neu
+(`paperless-connector.service` und, falls installiert, `paperless-connector-webapp.service`).
 `config.yaml` und `.env` bleiben erhalten (sie sind git-ignoriert).
 
 ```bash
 # Vom Proxmox-Host aus
 pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
 
-# Oder direkt im Container
-cd /opt/paperless-nextcloud-connector && ./deploy/update
+# Oder im Container — der Befehl `update` ist im PATH installiert (/usr/local/bin/update)
+pct exec 150 -- update
+# bzw. direkt in der Container-Shell:
+update
 ```
 
 ## Systemd-Service

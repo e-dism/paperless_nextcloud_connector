@@ -6,13 +6,15 @@
 # Ausführung IM Container (z.B. vom Proxmox-Host aus):
 #   pct exec 150 -- /opt/paperless-nextcloud-connector/deploy/update
 #
-# oder im Container direkt:
+# oder im Container direkt (Befehl 'update' ist im PATH installiert):
+#   update
 #   cd /opt/paperless-nextcloud-connector && ./deploy/update
 #
 # Was passiert:
 #   1. git fetch + reset auf origin/main (aktuelle Version von GitHub)
 #   2. uv sync --no-dev (Abhängigkeiten aktualisieren)
-#   3. systemd-Service paperless-connector neu starten
+#   3. systemd-Services neu starten: paperless-connector.service und
+#      (falls installiert) paperless-connector-webapp.service
 #
 # Hinweis: config.yaml und .env sind git-ignoriert und bleiben erhalten.
 
@@ -21,6 +23,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/opt/paperless-nextcloud-connector}"
 BRANCH="${BRANCH:-main}"
 SERVICE="paperless-connector.service"
+WEBAPP_SERVICE="paperless-connector-webapp.service"
 
 log()  { echo -e "\033[0;32m[INFO]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[WARN]\033[0m $*" >&2; }
@@ -46,6 +49,14 @@ uv sync --no-dev
 log "Starte Service $SERVICE neu..."
 systemctl restart "$SERVICE"
 
+# WebApp-Service ebenfalls aktualisieren, falls installiert
+if systemctl list-unit-files "$WEBAPP_SERVICE" 2>/dev/null | grep -q "$WEBAPP_SERVICE"; then
+    log "Starte WebApp-Service $WEBAPP_SERVICE neu..."
+    systemctl restart "$WEBAPP_SERVICE"
+else
+    log "WebApp-Service $WEBAPP_SERVICE nicht installiert — übersprungen."
+fi
+
 log ""
 log "=========================================="
 log "  Update abgeschlossen!"
@@ -53,4 +64,8 @@ log "=========================================="
 log "Version:  $(git rev-parse --short HEAD)"
 log ""
 systemctl status "$SERVICE" --no-pager || true
+if systemctl is-active --quiet "$WEBAPP_SERVICE" 2>/dev/null; then
+    systemctl status "$WEBAPP_SERVICE" --no-pager || true
+    log "WebApp-Logs: journalctl -u $WEBAPP_SERVICE -f"
+fi
 log "Logs: journalctl -u $SERVICE -f"
