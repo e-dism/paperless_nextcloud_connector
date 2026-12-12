@@ -190,6 +190,11 @@ CONNECTOR_FORM_MODALS = """
 CONNECTOR_FORM_JS = """
 <script>
 (function () {
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
   var form = document.querySelector('form[action^="/connectors"]');
   if (!form) return;
   var folder = document.getElementById('watch_folder');
@@ -238,9 +243,9 @@ CONNECTOR_FORM_JS = """
             body: body.toString()
           }).then(function (r) { return r.json(); }).then(function (d2) {
             if (d2.exists) {
-              setHint('✓ ' + d2.message, 'hint-ok');
+              setHint('✓ ' + esc(d2.message), 'hint-ok');
             } else {
-              setHint('✗ ' + d2.message, 'hint-err');
+              setHint('✗ ' + esc(d2.message), 'hint-err');
             }
           }).catch(function () {
             setHint('✗ Anlegen fehlgeschlagen (Server nicht erreichbar)', 'hint-err');
@@ -302,7 +307,7 @@ CONNECTOR_FORM_JS = """
       }).then(function (r) { return r.json(); }).then(function (d) {
         testBtn.disabled = false;
         if (d.error) {
-          testRes.innerHTML = '<div class="res-line res-err">' + d.error + '</div>';
+          testRes.innerHTML = '<div class="res-line res-err">' + esc(d.error) + '</div>';
           return;
         }
         var html = '';
@@ -310,7 +315,7 @@ CONNECTOR_FORM_JS = """
           var label = pair[0], r = pair[1];
           var cls = r.ok ? 'res-ok' : 'res-err';
           var icon = r.ok ? '✓' : '✗';
-          html += '<div class="res-line ' + cls + '"><strong>' + icon + ' ' + label + ':</strong> ' + (r.message || '') + '</div>';
+          html += '<div class="res-line ' + cls + '"><strong>' + icon + ' ' + label + ':</strong> ' + esc(r.message || '') + '</div>';
         });
         testRes.innerHTML = html;
       }).catch(function () {
@@ -843,8 +848,7 @@ class WebApp:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
             return 'error', f"Nextcloud nicht erreichbar: {e}"
-        finally:
-            pass
+
 
     def can_manage_connector(self, user_dict: dict, conn: dict) -> bool:
         """Admins d\u00fcrfen alle Connectoren verwalten, Benutzer nur eigene."""
