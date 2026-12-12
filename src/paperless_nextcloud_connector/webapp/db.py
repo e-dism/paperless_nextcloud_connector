@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS connectors (
     watch_folder TEXT NOT NULL DEFAULT '/',
     paperless_tags TEXT NOT NULL DEFAULT '[]',
     verify_ssl INTEGER NOT NULL DEFAULT 1,
+    auto_sync INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -90,6 +91,12 @@ class Database:
             if 'verify_ssl' not in cols:
                 self._conn.execute(
                     "ALTER TABLE connectors ADD COLUMN verify_ssl INTEGER NOT NULL DEFAULT 1")
+                self._conn.commit()
+            # Migration: auto_sync-Spalte bei älteren Datenbanken nachziehen
+            cols = [r[1] for r in self._conn.execute("PRAGMA table_info(connectors)")]
+            if 'auto_sync' not in cols:
+                self._conn.execute(
+                    "ALTER TABLE connectors ADD COLUMN auto_sync INTEGER NOT NULL DEFAULT 1")
                 self._conn.commit()
 
     def close(self) -> None:
@@ -230,6 +237,7 @@ class Database:
         watch_folder: str,
         paperless_tags: list[str],
         verify_ssl: bool = True,
+        auto_sync: bool = True,
     ) -> int:
         """Legt einen Connector f\u00fcr einen Benutzer an.
 
@@ -239,8 +247,9 @@ class Database:
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO connectors (user_id, name, paperless_base_url, paperless_token, "
-                "nextcloud_base_url, nextcloud_username, nextcloud_password, watch_folder, paperless_tags, verify_ssl) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "nextcloud_base_url, nextcloud_username, nextcloud_password, watch_folder, paperless_tags, "
+                "verify_ssl, auto_sync) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     user_id,
                     name,
@@ -252,6 +261,7 @@ class Database:
                     watch_folder,
                     json.dumps(paperless_tags, ensure_ascii=False),
                     1 if verify_ssl else 0,
+                    1 if auto_sync else 0,
                 ),
             )
             return int(cur.lastrowid)
@@ -297,13 +307,15 @@ class Database:
         watch_folder: str,
         paperless_tags: list[str],
         verify_ssl: bool = True,
+        auto_sync: bool = True,
     ) -> None:
         """Aktualisiert einen Connector vollst\u00e4ndig."""
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE connectors SET name = ?, paperless_base_url = ?, paperless_token = ?, "
                 "nextcloud_base_url = ?, nextcloud_username = ?, nextcloud_password = ?, "
-                "watch_folder = ?, paperless_tags = ?, verify_ssl = ?, updated_at = datetime('now') "
+                "watch_folder = ?, paperless_tags = ?, verify_ssl = ?, auto_sync = ?, "
+                "updated_at = datetime('now') "
                 "WHERE id = ?",
                 (
                     name,
@@ -315,6 +327,7 @@ class Database:
                     watch_folder,
                     json.dumps(paperless_tags, ensure_ascii=False),
                     1 if verify_ssl else 0,
+                    1 if auto_sync else 0,
                     connector_id,
                 ),
             )

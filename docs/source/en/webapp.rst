@@ -50,6 +50,10 @@ Features
   own synchronisation runs (enforced server-side); admins see all runs
   including a user filter. A one-off sync can be triggered per connector via
   "Start sync"; every run is logged with status, statistics and errors
+- **Automatic sync**: connectors sync automatically at the configured scan interval
+  (`sync.poll_interval` in `config.yaml`) by default; can be disabled per connector
+  via the "Synchronize automatically" checkbox (then manual only via "Start sync").
+  The trigger ("automatic" / "manual (webapp)") is visible in the sync history
 - **Configuration** (tab "Configuration", admins only): edit the system-wide
   `config.yaml` as a **structured form** — every variable as its own input field
   with label/description (grouped by paperless / nextcloud / sync / logging /

@@ -28,6 +28,7 @@ nextcloud:
 # Synchronisations-Einstellungen
 sync:
   # Intervall in Sekunden zwischen Ordner-Prüfungen
+  # (die WebApp synchronisiert Connectoren mit "Automatisch synchronisieren" in diesem Intervall)
   poll_interval: 10
   # Datei nach erfolgreichem Upload in den Papierkorb (Trashbin) der Nextcloud verschieben
   move_to_trash_after_upload: true

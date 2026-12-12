@@ -225,6 +225,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("=" * 60)
 
     server = create_server(app, host=args.host, port=args.port)
+    # Hintergrund-Scheduler: auto_sync-Connectoren laufen automatisch im Scanintervall
+    app.start_scheduler()
     logger.info(f"WebApp l\u00e4uft auf http://{args.host}:{args.port} (Strg+C zum Beenden)")
     print(f"WebApp erreichbar unter: http://{args.host}:{args.port}")
     try:
@@ -232,6 +234,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         logger.info("WebApp wird beendet.")
     finally:
+        app.stop_scheduler()
         server.server_close()
         app.db.close()
     return 0

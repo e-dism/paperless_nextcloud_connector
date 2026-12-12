@@ -516,6 +516,9 @@ class WebApp:
         self.set_allowed_ips(allowed_ips or [])
         self.webapp_config = WebappConfig(allowed_ips=self.allowed_ips)
         self.reload_config_settings()
+        # Hintergrund-Scheduler für automatische Syncs (auto_sync=1)
+        self._scheduler_stop = threading.Event()
+        self._scheduler_thread: threading.Thread | None = None
 
     def set_allowed_ips(self, allowed_ips: list[str]) -> None:
         """Setzt die IP-Allowlist und parst die Einträge (CIDR oder einzelne IP).
@@ -703,6 +706,9 @@ class WebApp:
         else:
             verify_ssl_val = self.webapp_config.nextcloud_verify_ssl
         verify_ssl_checked = ' checked' if verify_ssl_val else ''
+        # auto_sync-Default: bestehender Connector-Wert, sonst automatisch (Scanintervall)
+        auto_sync_val = bool(c['auto_sync']) if c and 'auto_sync' in c else True
+        auto_sync_checked = ' checked' if auto_sync_val else ''
         paperless_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
                                if locked_paperless else '')
         nextcloud_lock_note = ('<p class="muted">Systemweit vorgegeben — nicht änderbar.</p>'
@@ -760,6 +766,11 @@ class WebApp:
  ⚠ <strong>Achtung:</strong> Ohne Zertifikatsprüfung ist die Verbindung zum Nextcloud-Server
  nicht gegen Man-in-the-Middle-Angriffe geschützt (App-Passwort könnte abgegriffen werden).
  Nur im vertrauenswürdigen eigenen Netzwerk deaktivieren!</div>
+<h2>Synchronisation</h2>
+<label style="font-weight:400;display:flex;gap:0.5rem;align-items:center">
+<input type="checkbox" id="auto_sync" name="auto_sync"{auto_sync_checked}>
+ Automatisch synchronisieren (Scanintervall aus config.yaml, Standard: an)</label>
+<p class="muted">Deaktiviert = Connector läuft nur manuell über „Sync starten“ auf dem Dashboard.</p>
 {hint}
 <button type="submit">Speichern</button>
 <button type="button" id="test-connection-btn" class="secondary">Verbindung testen</button>
@@ -984,8 +995,11 @@ class WebApp:
             running = self.db.get_running_run(c['id'])
             last_any = self.db.latest_sync_run(c['id'])
             last_ok_txt = (last_ok['finished_at'] or last_ok['started_at']) if last_ok else '<span class="muted">noch nie</span>'
+            auto = bool(c['auto_sync'])
             if running is not None:
                 next_txt = '<span class="hint-warn">läuft gerade</span>'
+            elif not auto:
+                next_txt = '<span class="muted">manuell („Sync starten“)</span>'
             elif last_any is not None and last_any['finished_at']:
                 try:
                     finished = datetime.strptime(last_any['finished_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
@@ -998,7 +1012,7 @@ class WebApp:
             elif last_any is not None:
                 next_txt = '<span class="hint-warn">läuft gerade</span>'
             else:
-                next_txt = '<span class="muted">manuell („Sync starten“)</span>'
+                next_txt = f'<span class="hint-warn">sofort (alle {poll}s)</span>'
             body_rows.append(
                 '<tr>'
                 f'<td>{esc(c["name"])}</td>'
@@ -1042,6 +1056,7 @@ class WebApp:
         data['watch_folder'] = normalize_watch_folder(data['watch_folder'])
         data['paperless_tags'] = parse_tags(form.get('paperless_tags', ''))
         data['verify_ssl'] = 'nextcloud_verify_ssl' in form
+        data['auto_sync'] = 'auto_sync' in form
         for key in required:
             if not data[key]:
                 errors.append(f"Pflichtfeld fehlt: {key}")
@@ -1120,6 +1135,7 @@ class WebApp:
             watch_folder=data['watch_folder'],
             paperless_tags=data['paperless_tags'],
             verify_ssl=data.get('verify_ssl', True),
+            auto_sync=data.get('auto_sync', True),
         )
         owner = self.db.get_user(owner_id)
         logger.info("Connector '%s' (ID %s) angelegt f\u00fcr Benutzer '%s' von '%s'.",
@@ -1201,6 +1217,7 @@ class WebApp:
             watch_folder=data['watch_folder'],
             paperless_tags=data['paperless_tags'],
             verify_ssl=data.get('verify_ssl', True),
+            auto_sync=data.get('auto_sync', True),
         )
         logger.info("Connector '%s' (ID %s) von '%s' aktualisiert.", data['name'], conn['id'], user['username'])
         self.redirect(handler, '/?notice=' + ('Connector erfolgreich gespeichert.'))
@@ -1591,6 +1608,71 @@ class WebApp:
             sync=SyncConfig(upload_tags=tags),
         )
 
+    # ------------------------------------------------------------------
+    # Hintergrund-Scheduler: automatische Syncs im Scanintervall
+    # ------------------------------------------------------------------
+
+    def start_scheduler(self) -> None:
+        """Startet den Hintergrund-Scheduler für automatische Connector-Syncs (idempotent)."""
+        if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
+            return
+        self._scheduler_stop.clear()
+        self._scheduler_thread = threading.Thread(target=self._scheduler_loop, daemon=True,
+                                                  name='sync-scheduler')
+        self._scheduler_thread.start()
+        logger.info("Sync-Scheduler gestartet (Scanintervall aus config.yaml wird pro Connector geprüft).")
+
+    def stop_scheduler(self) -> None:
+        """Stoppt den Hintergrund-Scheduler (wartet kurz auf das Thread-Ende)."""
+        self._scheduler_stop.set()
+        if self._scheduler_thread is not None:
+            self._scheduler_thread.join(timeout=5)
+            self._scheduler_thread = None
+
+    def _scheduler_loop(self) -> None:
+        """Schleife des Hintergrund-Schedulers: prüft jede Sekunde, welche Connectoren fällig sind."""
+        while not self._scheduler_stop.is_set():
+            try:
+                self._run_due_syncs()
+            except Exception as e:
+                logger.error("Fehler im Sync-Scheduler: %s", e)
+            # Jede Sekunde aufwachen: reagiert so schnell auf Stop und Config-Reloads
+            self._scheduler_stop.wait(1)
+        logger.info("Sync-Scheduler gestoppt.")
+
+    def _run_due_syncs(self) -> None:
+        """Startet für alle fälligen auto_sync-Connectoren einen Sync-Lauf (Trigger 'auto').
+
+        Ein Connector ist fällig, wenn er nicht gerade läuft und seit dem letzten
+        abgeschlossenen Lauf mindestens ``sync.poll_interval`` Sekunden vergangen sind
+        (bei noch nie gelaufenem Connector sofort).
+        """
+        poll = self.webapp_config.sync_poll_interval
+        now = datetime.now(timezone.utc)
+        for c in self.db.list_connectors():
+            if not c['auto_sync']:
+                continue
+            if self.db.get_running_run(c['id']) is not None:
+                continue
+            last = self.db.latest_sync_run(c['id'])
+            if last is None:
+                due = True
+            elif last['finished_at']:
+                try:
+                    finished = datetime.strptime(last['finished_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+                    due = now >= finished + timedelta(seconds=poll)
+                except ValueError:
+                    due = True
+            else:
+                continue
+            if not due:
+                continue
+            conn = dict(c)
+            run_id = self.db.create_sync_run(c['id'], c['user_id'], trigger='auto')
+            logger.info("Automatischer Sync-Lauf %s für Connector '%s' (ID %s, alle %ss).",
+                        run_id, conn['name'], conn['id'], poll)
+            threading.Thread(target=self._run_sync, args=(run_id, conn), daemon=True).start()
+
     def _run_sync(self, run_id: int, conn: dict) -> None:
         """Führt eine einmalige Synchronisation für einen Connector aus und protokolliert sie.
 
@@ -1661,6 +1743,7 @@ class WebApp:
 
         status_label = {'running': ('läuft', 'hint-warn'), 'success': ('erfolgreich', 'hint-ok'),
                         'failed': ('fehlgeschlagen', 'hint-err')}
+        trigger_label = {'auto': 'automatisch', 'webapp': 'manuell (WebApp)', 'cli': 'CLI'}
         rows = []
         for r in runs:
             label, cls = status_label.get(r['status'], (r['status'], ''))
@@ -1680,6 +1763,7 @@ class WebApp:
                 f'<td>{esc(r["connector_name"])}</td>'
                 + (f'<td>{esc(r["owner"])}</td>' if is_admin else '')
                 + f'<td><span class="{cls}">{esc(label)}</span></td>'
+                + f'<td>{esc(trigger_label.get(r["trigger"], r["trigger"]))}</td>'
                 f'<td>{r["processed"]}</td>'
                 f'<td>{r["uploaded"]}</td>'
                 f'<td>{r["moved_to_trash"]}</td>'
@@ -1691,7 +1775,7 @@ class WebApp:
         owner_col = '<th>Benutzer</th>' if is_admin else ''
         table = (
             '<table><tr><th>ID</th><th>Gestartet</th><th>Connector</th>' + owner_col +
-            '<th>Status</th><th>Verarb.</th><th>Hochgel.</th><th>Papierkorb</th>'
+            '<th>Status</th><th>Auslöser</th><th>Verarb.</th><th>Hochgel.</th><th>Papierkorb</th>'
             '<th>Überspr.</th><th>Fehlgeschl.</th><th>Fehler</th></tr>'
             + ''.join(rows) + '</table>'
             if rows else
