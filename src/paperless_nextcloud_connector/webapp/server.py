@@ -22,6 +22,7 @@ import secrets
 import tempfile
 import threading
 from collections import deque
+from datetime import datetime, timedelta, timezone
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -975,14 +976,36 @@ class WebApp:
         else:
             rows = self.db.list_connectors(user_id=user['id'])
         body_rows = []
+        poll = self.webapp_config.sync_poll_interval
         for c in rows:
             tags = ', '.join(connector_tags(c)) or '<span class="muted">-</span>'
+            last_ok = self.db.latest_sync_run(c['id'], status='success')
+            running = self.db.get_running_run(c['id'])
+            last_any = self.db.latest_sync_run(c['id'])
+            last_ok_txt = (last_ok['finished_at'] or last_ok['started_at']) if last_ok else '<span class="muted">noch nie</span>'
+            if running is not None:
+                next_txt = '<span class="hint-warn">läuft gerade</span>'
+            elif last_any is not None and last_any['finished_at']:
+                try:
+                    finished = datetime.strptime(last_any['finished_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+                    nxt = finished + timedelta(seconds=poll)
+                    now = datetime.now(timezone.utc)
+                    next_txt = (f'ca. {nxt.strftime("%H:%M:%S")} Uhr (alle {poll}s)'
+                                if nxt > now else f'überfällig (alle {poll}s)')
+                except ValueError:
+                    next_txt = '<span class="muted">-</span>'
+            elif last_any is not None:
+                next_txt = '<span class="hint-warn">läuft gerade</span>'
+            else:
+                next_txt = '<span class="muted">manuell („Sync starten“)</span>'
             body_rows.append(
                 '<tr>'
                 f'<td>{esc(c["name"])}</td>'
                 f'<td>{esc(c["owner"])}</td>'
                 f'<td><code>{esc(c["watch_folder"])}</code></td>'
                 f'<td>{esc(tags)}</td>'
+                f'<td>{last_ok_txt}</td>'
+                f'<td>{next_txt}</td>'
                 f'<td><a class="btn small" href="/connectors/{c["id"]}/edit">Bearbeiten</a> '
                 f'<form method="post" action="/connectors/{c["id"]}/sync" style="display:inline">'
                 f'<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">'
@@ -994,7 +1017,8 @@ class WebApp:
             )
         table = (
             '<table><tr><th>Name</th><th>Besitzer</th><th>Nextcloud-Ordner</th>'
-            '<th>Paperless-Tags</th><th>Aktionen</th></tr>' + ''.join(body_rows) + '</table>'
+            '<th>Paperless-Tags</th><th>Letzter Erfolg</th><th>Nächste Ausführung</th><th>Aktionen</th></tr>'
+            + ''.join(body_rows) + '</table>'
             if body_rows else
             '<p class="muted">Noch keine Connectoren vorhanden. '
             '<a href="/connectors/new">Jetzt einen anlegen</a>.</p>'
