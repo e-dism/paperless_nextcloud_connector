@@ -428,21 +428,42 @@ def _parse_config_form(form: dict) -> tuple[dict, list[str]]:
     return config, errors
 
 
-def classify_nextcloud_error(e: Exception) -> str:
-    """Wandelt einen Nextcloud-Fehler in eine aussagekräftige Ursache um (SSL/DNS/Port/Erreichbarkeit)."""
+def classify_connection_error(e: Exception, url: str = '') -> str:
+    """Detaillierte Fehlerdiagnose für Verbindungsfehler (Nextcloud/Paperless).
+
+    Unterscheidet SSL/TLS (mit MITM-Hinweis), DNS, verweigerte Verbindung,
+    Zeitüberschreitung und allgemeine Erreichbarkeit — jeweils mit Ziel-URL/Host.
+    """
     msg = str(e)
     low = msg.lower()
-    if 'ssl' in low or 'certificate' in low:
-        return (f"SSL-Problem: {msg} — Zertifikat nicht valide? Dann am Connector "
-                f"\u201eSSL prüfen\u201c deaktivieren (verify_ssl=false).")
+    host = ''
+    m = re.match(r'https?://([^/:]+)', url or '')
+    if m:
+        host = m.group(1)
+    target = f"Ziel: {url}" if url else (f"Host: {host}" if host else '')
+    prefix = f" [{target}]" if target else ''
+
+    if 'ssl' in low or 'certificate' in low or 'tls' in low:
+        return (f"SSL/TLS-Fehler{prefix}: Das Server-Zertifikat konnte nicht verifiziert werden "
+                f"({msg}). MÖGLICHER MAN-IN-THE-MIDDLE-ANGRIFF: Jemand könnte die Verbindung umleiten "
+                f"und Zugangsdaten abgreifen. Nur deaktivieren, wenn das Zertifikat bekannt ist "
+                f"(z. B. selbstsigniert im eigenen Netzwerk) — dafür am Connector "
+                f"\u201eSSL-Zertifikat prüfen\u201c abwählen (verify_ssl=false).")
     if 'getaddrinfo' in low or 'name or service not known' in low or 'nodename' in low or 'dns' in low:
-        return (f"DNS-Problem: Hostname nicht auflösbar (im Container prüfen: "
-                f"getent hosts <hostname>). Fehler: {msg}")
+        hint = f"getent hosts {host}" if host else 'getent hosts <hostname>'
+        return (f"DNS-Fehler{prefix}: Hostname"
+                + (f" '{host}'" if host else '')
+                + f" ist nicht auflösbar ({msg}). Im Container prüfen: {hint}")
     if 'connection refused' in low:
-        return f"Verbindung verweigert (Port/Firewall prüfen): {msg}"
+        return f"Verbindung verweigert{prefix}: Server lehnt die Verbindung ab — Port und Service-Status prüfen ({msg})"
     if 'timed out' in low or 'timeout' in low:
-        return f"Zeitüberschreitung (Host erreichbar? Route/Firewall?): {msg}"
-    return f"Nicht erreichbar: {msg}"
+        return f"Zeitüberschreitung{prefix}: Server antwortet nicht rechtzeitig — Erreichbarkeit, Route und Firewall prüfen ({msg})"
+    return f"Nicht erreichbar{prefix}: {msg}"
+
+
+def classify_nextcloud_error(e: Exception, url: str = '') -> str:
+    """Alias für Nextcloud-Fehler (mit Ziel-URL für detailliertere Meldung)."""
+    return classify_connection_error(e, url)
 
 
 class RingBufferHandler(logging.Handler):
@@ -901,7 +922,7 @@ class WebApp:
         except NextcloudAuthError as e:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
-            return 'error', classify_nextcloud_error(e)
+            return 'error', classify_nextcloud_error(e, base_url)
         finally:
             client.close()
 
@@ -1197,7 +1218,7 @@ class WebApp:
         except NextcloudAuthError as e:
             return 'auth_error', f"Anmeldung bei Nextcloud fehlgeschlagen: {e}"
         except NextcloudError as e:
-            return 'error', f"Ordner konnte nicht angelegt werden. {classify_nextcloud_error(e)}"
+            return 'error', f"Ordner konnte nicht angelegt werden. {classify_nextcloud_error(e, base_url)}"
         finally:
             client.close()
 
@@ -1485,7 +1506,7 @@ class WebApp:
                                        'message': 'Authentifizierung fehlgeschlagen — API-Token ist ungültig oder abgelaufen.'}
             except PaperlessError as e:
                 result['paperless'] = {'ok': False,
-                                       'message': f'Nicht erreichbar: {e}'}
+                                       'message': classify_connection_error(e, p_url)}
             finally:
                 client.close()
 
@@ -1506,7 +1527,7 @@ class WebApp:
                                        'message': 'Anmeldung fehlgeschlagen — Benutzername oder App-Passwort ist falsch.'}
             except NextcloudError as e:
                 result['nextcloud'] = {'ok': False,
-                                       'message': classify_nextcloud_error(e)}
+                                       'message': classify_nextcloud_error(e, n_url)}
             finally:
                 client.close()
 
