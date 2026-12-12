@@ -70,9 +70,9 @@ main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
         margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
 h1 { font-size: 1.4rem; margin-top: 0; }
 h2 { font-size: 1.1rem; }
-table { width: 100%; border-collapse: collapse; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; }  /* separate: vermeidet 1px-Verschiebung des th-Hintergrunds bei collapse */
 th, td { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid #e4e6eb;
-         vertical-align: top; }
+         vertical-align: top; border-right: none; }
 th { background: #f0f2f5; font-weight: 600; }
 label { display: block; margin: 0.7rem 0 0.2rem; font-weight: 600; font-size: 0.9rem; }
 input[type=text], input[type=password], input[type=url], select, textarea {
