@@ -154,7 +154,7 @@ def normalize_watch_folder(folder: str) -> str:
 
 
 # Popups mit Anleitungen zum Erstellen von API-Token bzw. App-Passwort (Connector-Formular).
-CONNECTOR_FORM_MODALS = """
+CONNECTOR_FORM_MODALS = r"""
 <div class="modal-overlay" id="modal-paperless-token">
 <div class="modal">
 <button type="button" class="close-btn small" data-close>&times; Schließen</button>
@@ -187,7 +187,7 @@ CONNECTOR_FORM_MODALS = """
 
 # JavaScript für die Live-Prüfung des Nextcloud-Ordners im Connector-Formular.
 # Als eigene Konstante (kein f-String), damit die JS-Klammern nicht escapt werden müssen.
-CONNECTOR_FORM_JS = """
+CONNECTOR_FORM_JS = r"""
 <script>
 (function () {
   function esc(s) {
@@ -298,7 +298,8 @@ CONNECTOR_FORM_JS = """
       if (!vssl.checked) {
         if (!confirm('ACHTUNG: SSL-Zertifikatsprüfung ist DEAKTIVIERT.\n\n'
           + 'Die Verbindung zum Nextcloud-Server ist dann nicht gegen Man-in-the-Middle-Angriffe geschützt.\n'
-          + 'Nur im vertrauenswürdigen eigenen Netzwerk verwenden!\n\nTrotzdem speichern?')) {
+          + 'Nur im vertrauenswürdigen eigenen Netzwerk verwenden!\n\n'
+          + 'Trotzdem speichern?')) {
           e.preventDefault();
         }
       }
