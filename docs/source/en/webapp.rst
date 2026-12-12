@@ -49,7 +49,9 @@ Features
 - **Sync history** (tab "Sync history"): each user sees exclusively their
   own synchronisation runs (enforced server-side); admins see all runs
   including a user filter. A one-off sync can be triggered per connector via
-  "Start sync"; every run is logged with status, statistics and errors
+  "Start sync"; every run is logged with status, statistics and errors.
+  The list can be filtered server-side by connector, trigger (automatic/manual)
+  and status
 - **Automatic sync**: connectors sync automatically at the configured scan interval
   (`sync.poll_interval` in `config.yaml`) by default; can be disabled per connector
   via the "Synchronize automatically" checkbox (then manual only via "Start sync").

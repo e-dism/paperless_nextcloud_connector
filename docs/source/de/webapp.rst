@@ -52,7 +52,8 @@ Funktionen
   seine eigenen Synchronisationsläufe (serverseitig erzwungen); Admins sehen
   alle Läufe inkl. Benutzer-Filter. Pro Connector kann eine einmalige
   Synchronisation über „Sync starten“ ausgelöst werden; jeder Lauf wird mit
-  Status, Statistiken und Fehlern protokolliert
+  Status, Statistiken und Fehlern protokolliert. Die Liste ist serverseitig
+  filterbar nach Connector, Auslöser (automatisch/manuell) und Status
 - **Automatischer Sync**: Connectoren synchronisieren standardmäßig automatisch im
   konfigurierten Scanintervall (`sync.poll_interval` in der `config.yaml`); pro
   Connector über die Checkbox „Automatisch synchronisieren“ abschaltbar (dann nur
