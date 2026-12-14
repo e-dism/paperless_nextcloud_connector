@@ -55,3 +55,11 @@ webapp:
   # Leer lassen = keine IP-Einschränkung (Zugriff nur über den gebundenen Host).
   # Beispiele: ["127.0.0.1", "192.168.1.0/24", "::1"]
   allowed_ips: []
+  # TLS/HTTPS für die WebApp aktivieren (optional; alternativ Reverse-Proxy nutzen).
+  # Kann auch per CLI gesetzt werden: serve --tls-cert ... --tls-key ...
+  tls_enabled: false
+  tls_cert: ""   # Pfad zum TLS-Zertifikat (PEM)
+  tls_key: ""    # Pfad zum TLS-Private-Key (PEM)
+  # SSRF-Schutz: private/Loopback-Ziel-URLs bei Connector-Tests ablehnen.
+  # Deaktivieren, wenn Paperless/Nextcloud im LAN (private IPs) erreichbar sind.
+  block_private_urls: false

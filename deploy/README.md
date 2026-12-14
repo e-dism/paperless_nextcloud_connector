@@ -60,7 +60,10 @@ sudo ./deploy-proxmox-lxc.sh \
 | `--start` | Start the container after setup | (always started) |
 | `--webapp yes\|no\|ask` | Additionally install the web app | `yes` (use `--webapp no` to disable) |
 | `--admin-user NAME` | Admin username of the web app | asked interactively |
-| `--admin-password P` | Admin password of the web app | asked interactively, hidden input |
+| `--admin-password P` | Admin password of the web app | asked interactively, hidden input; non-interactive: generated and written only to `.env` (chmod 600), never logged |
+| `--allowed-ips LIST` | Comma-separated IPs/networks allowed to access the web app (e.g. `192.168.1.0/24,10.0.0.5`); written to `webapp.allowed_ips` in the container's `config.yaml` | empty = no restriction |
+| `--webapp-tls yes\|no\|ask` | Serve the web app via TLS/HTTPS | `no` (asked interactively) |
+| `--tls-cert FILE` / `--tls-key FILE` | TLS certificate/key (PEM), copied into the container (`/etc/ssl/pnc-webapp-*.pem`, key chmod 600) | required for `--webapp-tls yes` |
 | `--root-password PW` | root password of the container | asked interactively (hidden); empty = console autologin |
 | `--help` | Show help | — |
 

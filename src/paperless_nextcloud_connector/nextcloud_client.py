@@ -124,9 +124,10 @@ class NextcloudClient:
         if not verify_ssl:
             self._client.verify = False
             self._client.session.verify = False
-            # Unterdrücke urllib3-Warnungen für unsichere Verbindungen
-            import urllib3
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            # Nur diese eine Verbindung ohne Zertifikatsprüfung;
+            # urllib3-Warnungen werden NICHT mehr global unterdrückt.
+            logger.warning("SSL-Zertifikatsprüfung deaktiviert (verify_ssl=False) für %s — "
+                           "nur in vertrauenswürdigen Netzwerken verwenden!", base_url)
 
     def _normalize_path(self, path: str) -> str:
         """Normalisiert einen Pfad für WebDAV-Operationen.

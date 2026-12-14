@@ -12,6 +12,7 @@ Server-gerenderte Weboberfl\u00e4che (nur Standardbibliothek) mit:
 
 from __future__ import annotations
 
+import hmac
 import html
 import ipaddress
 import json
@@ -19,6 +20,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import tempfile
 import threading
 from collections import deque
@@ -50,11 +52,25 @@ from .auth import (
     verify_csrf,
     verify_password,
 )
+from .crypto import get_server_secret
 from .db import Database, connector_tags
 
 logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = 'pnc_session'
+LOGIN_CSRF_COOKIE = 'pnc_login_csrf'
+MAX_BODY_SIZE = 1_000_000  # 1 MB: globales Limit f\u00fcr POST-Request-Bodies
+LOGIN_MAX_FAILURES = 5     # fehlgeschlagene Logins ...
+LOGIN_WINDOW_SECONDS = 15 * 60  # ... innerhalb dieses Fensters (danach 429)
+
+# Sicherheits-Header f\u00fcr alle HTML/JSON-Antworten
+SECURITY_HEADERS = [
+    ('X-Content-Type-Options', 'nosniff'),
+    ('X-Frame-Options', 'DENY'),
+    ('Referrer-Policy', 'no-referrer'),
+    ('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                                "style-src 'self' 'unsafe-inline'"),
+]
 
 PAGE_STYLE = """
 * { box-sizing: border-box; }
@@ -400,6 +416,10 @@ CONFIG_SCHEMA = [
     ('webapp', 'WebApp (nur Befehl serve)', [
         ('allowed_ips', 'Erlaubte IPs/Netzwerke (kommagetrennt, leer = keine Einschr\u00e4nkung)', 'list', ''),
         ('lock_base_urls', 'Basis-URLs systemweit festlegen (paperless.base_url / nextcloud.base_url im Connector-Formular schreibgesch\u00fctzt)', 'checkbox', False),
+        ('tls_enabled', 'TLS/HTTPS f\u00fcr die WebApp aktivieren (empfohlen bei Zugriff \u00fcber das Netzwerk)', 'checkbox', False),
+        ('tls_cert', 'TLS-Zertifikat (PEM, Pfad auf dem Server)', 'text', ''),
+        ('tls_key', 'TLS-Private-Key (PEM, Pfad auf dem Server)', 'text', ''),
+        ('block_private_urls', 'Private/Loopback-Ziel-URLs bei Connector-Tests ablehnen (SSRF-Schutz; deaktivieren, wenn Paperless/Nextcloud im LAN erreichbar sind)', 'checkbox', False),
     ]),
 ]
 
@@ -519,13 +539,21 @@ class WebApp:
                  allowed_ips: list[str] | None = None,
                  config_path: str = 'config.yaml') -> None:
         self.db = Database(db_path)
-        self.secret = secret if secret is not None else secrets.token_bytes(32)
+        self.secret = secret if secret is not None else get_server_secret(db_path)
         self.log_buffer = RingBufferHandler()
         self.config_path = config_path
         self._allowed_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         self._allowed_raw: list[str] = []
         self.set_allowed_ips(allowed_ips or [])
         self.webapp_config = WebappConfig(allowed_ips=self.allowed_ips)
+        # TLS/SSRF-Einstellungen (werden bei reload_config_settings aktualisiert)
+        self.tls_enabled = False
+        self.tls_cert = ''
+        self.tls_key = ''
+        self.block_private_urls = False
+        # Brute-Force-Schutz: fehlgeschlagene Logins pro (IP, Benutzername)
+        self._login_failures: dict[str, tuple[int, float]] = {}
+        self._login_lock = threading.Lock()
         self.reload_config_settings()
         # Hintergrund-Scheduler für automatische Syncs (auto_sync=1)
         self._scheduler_stop = threading.Event()
@@ -555,9 +583,13 @@ class WebApp:
             return
         self.webapp_config = cfg
         self.set_allowed_ips(cfg.allowed_ips)
-        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s",
+        self.tls_enabled = cfg.tls_enabled
+        self.tls_cert = cfg.tls_cert
+        self.tls_key = cfg.tls_key
+        self.block_private_urls = cfg.block_private_urls
+        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s, tls=%s, block_private_urls=%s",
                     self.config_path, ', '.join(cfg.allowed_ips) or '(leer)',
-                    cfg.lock_base_urls)
+                    cfg.lock_base_urls, cfg.tls_enabled, cfg.block_private_urls)
 
     @property
     def base_urls_locked(self) -> bool:
@@ -619,6 +651,71 @@ class WebApp:
         except ValueError:
             return False
         return any(addr in net for net in self._allowed_networks)
+
+    def validate_target_url(self, url: str) -> str | None:
+        """Pr\u00fcft eine Ziel-URL gegen SSRF (nur http/https, keine internen/loopback-Adressen).
+
+        Args:
+            url: Die zu pr\u00fcfende URL (Paperless/Nextcloud-Basis-URL).
+
+        Returns:
+            ``None`` wenn die URL erlaubt ist, sonst eine Fehlerkategorie
+            (``'scheme'``, ``'host'`` oder ``'blocked'``).
+        """
+        if not re.match(r'^https?://', url or ''):
+            return 'scheme'
+        host = urlsplit(url).hostname or ''
+        if not host:
+            return 'host'
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except (socket.gaierror, UnicodeError):
+            return 'host'
+        for info in infos:
+            try:
+                addr = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                return 'blocked'
+            if addr.is_loopback or addr.is_link_local or addr.is_unspecified \
+                    or addr.is_multicast or addr.is_reserved:
+                return 'blocked'
+            if self.block_private_urls and addr.is_private:
+                return 'blocked'
+        return None
+
+    def _login_blocked(self, key: str) -> bool:
+        """True, wenn f\u00fcr diesen Schl\u00fcssel (IP+User) das Login-Limit erreicht ist."""
+        now = datetime.now(timezone.utc).timestamp()
+        with self._login_lock:
+            count, first = self._login_failures.get(key, (0, now))
+            if now - first > LOGIN_WINDOW_SECONDS:
+                count, first = 0, now
+            return count >= LOGIN_MAX_FAILURES
+
+    def _login_failed(self, key: str) -> None:
+        """Registriert einen fehlgeschlagenen Login-Versuch."""
+        now = datetime.now(timezone.utc).timestamp()
+        with self._login_lock:
+            count, first = self._login_failures.get(key, (0, now))
+            if now - first > LOGIN_WINDOW_SECONDS:
+                count, first = 0, now
+            self._login_failures[key] = (count + 1, first)
+            # gelegentlich alte Eintr\u00e4ge entfernen
+            if len(self._login_failures) > 1000:
+                self._login_failures = {k: v for k, v in self._login_failures.items()
+                                        if now - v[1] <= LOGIN_WINDOW_SECONDS}
+
+    def _login_succeeded(self, key: str) -> None:
+        """Setzt den Fehlversuch-Z\u00e4hler nach erfolgreichem Login zur\u00fcck."""
+        with self._login_lock:
+            self._login_failures.pop(key, None)
+
+    def _is_secure_request(self, handler: BaseHTTPRequestHandler) -> bool:
+        """True, wenn der Request \u00fcber TLS lief (direkt oder per Reverse-Proxy X-Forwarded-Proto)."""
+        if self.tls_enabled:
+            return True
+        proto = (handler.headers.get('X-Forwarded-Proto') or '').strip().lower()
+        return proto == 'https'
 
     def install_log_handler(self, level: str = "INFO") -> None:
         """H\u00e4ngt den Ringpuffer-Handler an den Root-Logger (für die Log-Seite)."""
@@ -682,12 +779,13 @@ class WebApp:
 </body>
 </html>"""
 
-    def login_page(self, error: str = '') -> str:
-        """Rendert die Login-Seite."""
+    def login_page(self, error: str = '', csrf: str = '') -> str:
+        """Rendert die Login-Seite (mit CSRF-Token gegen Login-CSRF)."""
         content = f"""
 <div class="card" style="max-width:380px;margin:3rem auto">
 <h1>{tr('login.title')}</h1>
 <form method="post" action="/login">
+<input type="hidden" name="csrf" value="{esc(csrf)}">
 <label for="username">{tr('ui.username')}</label>
 <input type="text" id="username" name="username" required autofocus autocomplete="username">
 <label for="password">{tr('ui.password')}</label>
@@ -824,7 +922,18 @@ class WebApp:
 
         form: dict[str, str] = {}
         if method == 'POST':
-            length = int(handler.headers.get('Content-Length') or 0)
+            try:
+                length = int(handler.headers.get('Content-Length') or 0)
+            except ValueError:
+                length = 0
+            if length > MAX_BODY_SIZE:
+                logger.warning("POST %s abgelehnt: Body %d Bytes > Limit %d (%s)",
+                               path, length, MAX_BODY_SIZE, client_ip)
+                self.send_html(handler, 413, self.page(
+                    f'{tr("err.413")}',
+                    f'<div class="card"><h1>413 - {tr("err.413")}</h1>'
+                    f'<p>{tr("err.413_body")}</p></div>'))
+                return
             body = handler.rfile.read(length).decode('utf-8', errors='replace') if length else ''
             form = dict(parse_qsl(body))
 
@@ -885,10 +994,11 @@ class WebApp:
             try:
                 func(handler, user_dict, session_token, query, form, *match.groups())
             except Exception as e:
+                # Rohtext der Exception nur ins Log, nicht an den Client
                 logger.exception("Fehler bei %s %s", method, path)
                 self.send_html(handler, 500, self.page(
                     f'{tr("ui.error")}', f'<div class="card"><h1>{tr("err.500")}</h1>'
-                              f'<p>{esc(e)}</p></div>', user_dict))
+                              f'<p>{tr("err.500_body")}</p></div>', user_dict))
             return
 
         self.send_html(handler, 404, self.page(
@@ -903,6 +1013,8 @@ class WebApp:
         handler.send_response(status)
         handler.send_header('Content-Type', 'text/html; charset=utf-8')
         handler.send_header('Content-Length', str(len(data)))
+        for key, value in SECURITY_HEADERS:
+            handler.send_header(key, value)
         for key, value in (extra_headers or []):
             handler.send_header(key, value)
         handler.end_headers()
@@ -914,13 +1026,16 @@ class WebApp:
         handler.send_header('Content-Type', 'application/json; charset=utf-8')
         handler.send_header('Content-Length', str(len(data)))
         handler.send_header('Cache-Control', 'no-store')
+        for key, value in SECURITY_HEADERS:
+            handler.send_header(key, value)
         handler.end_headers()
         handler.wfile.write(data)
 
     def redirect(self, handler: BaseHTTPRequestHandler, location: str,
                  extra_headers: list[tuple[str, str]] | None = None) -> None:
         handler.send_response(303)
-        # Location-Header latin-1-sicher kodieren (deutsche Umlaute in Nachrichten)
+        # CR/LF entfernen (Header-Injection verhindern), dann latin-1-sicher kodieren
+        location = re.sub(r'[\r\n]', '', location)
         handler.send_header('Location', quote(location, safe='/?=&'))
         for key, value in (extra_headers or []):
             handler.send_header(key, value)
@@ -947,6 +1062,10 @@ class WebApp:
             ``'auth_error'`` (Zugangsdaten falsch) oder ``'error'`` (nicht erreichbar).
         """
         folder = normalize_watch_folder(folder)
+        url_error = self.validate_target_url(base_url)
+        if url_error is not None:
+            logger.warning("URL-Pr\u00fcfung abgelehnt (%s): %s", url_error, base_url)
+            return 'blocked', tr('err.url_blocked')
         client = NextcloudClient(
             base_url=base_url.rstrip('/'),
             username=username,
@@ -979,20 +1098,47 @@ class WebApp:
         if user:
             self.redirect(handler, '/')
             return
-        self.send_html(handler, 200, self.login_page())
+        # Double-Submit-Cookie als CSRF-Schutz f\u00fcr das Login-Formular
+        login_csrf = secrets.token_urlsafe(32)
+        secure = '; Secure' if self._is_secure_request(handler) else ''
+        cookie = f'{LOGIN_CSRF_COOKIE}={login_csrf}; Path=/; HttpOnly; SameSite=Lax{secure}'
+        self.send_html(handler, 200, self.login_page(csrf=login_csrf),
+                       extra_headers=[('Set-Cookie', cookie)])
 
     def route_login_post(self, handler, user, token, query, form) -> None:
         username = form.get('username', '').strip()
         password = form.get('password', '')
+        client_ip = handler.client_address[0] if handler.client_address else ''
+        # Login-CSRF: Formular-Token muss zum Cookie passen
+        jar = cookies.SimpleCookie()
+        try:
+            jar.load(handler.headers.get('Cookie', ''))
+        except cookies.CookieError:
+            pass
+        cookie_csrf = jar[LOGIN_CSRF_COOKIE].value if LOGIN_CSRF_COOKIE in jar else ''
+        if not cookie_csrf or not hmac.compare_digest(cookie_csrf, form.get('csrf', '')):
+            logger.warning("Login-POST ohne g\u00fcltiges CSRF-Token (%s).", client_ip)
+            self.send_html(handler, 403, self.login_page(f'{tr("err.csrf")}'))
+            return
+        # Brute-Force-Schutz
+        rl_key = f'{client_ip}:{username}'
+        if self._login_blocked(rl_key):
+            logger.warning("Login f\u00fcr '%s' von %s wegen zu vieler Fehlversuche abgelehnt (429).",
+                           username, client_ip)
+            self.send_html(handler, 429, self.login_page(f'{tr("login.too_many")}'))
+            return
         row = self.db.get_user_by_name(username)
         if row is None or not verify_password(password, row['password_hash']):
-            logger.warning("Fehlgeschlagener Login-Versuch f\u00fcr Benutzer '%s'", username)
+            self._login_failed(rl_key)
+            logger.warning("Fehlgeschlagener Login-Versuch f\u00fcr Benutzer '%s' (%s)", username, client_ip)
             self.send_html(handler, 401, self.login_page(f'{tr("login.error")}'))
             return
+        self._login_succeeded(rl_key)
         new_token = new_session_token()
         self.db.create_session(new_token, row['id'], session_expiry())
         logger.info("Benutzer '%s' angemeldet.", username)
-        cookie = (f'{SESSION_COOKIE}={new_token}; Path=/; HttpOnly; SameSite=Lax')
+        secure = '; Secure' if self._is_secure_request(handler) else ''
+        cookie = f'{SESSION_COOKIE}={new_token}; Path=/; HttpOnly; SameSite=Lax{secure}'
         self.redirect(handler, '/', extra_headers=[('Set-Cookie', cookie)])
 
     def route_logout(self, handler, user, token, query, form) -> None:
@@ -1001,7 +1147,8 @@ class WebApp:
             return
         if token:
             self.db.delete_session(token)
-        cookie = f'{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
+        secure = '; Secure' if self._is_secure_request(handler) else ''
+        cookie = f'{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax{secure}; Max-Age=0'
         self.redirect(handler, '/login', extra_headers=[('Set-Cookie', cookie)])
 
     def route_language(self, handler, user, token, query, form) -> None:
@@ -1288,6 +1435,10 @@ class WebApp:
             Status: ``'created'``, ``'already_exists'``, ``'auth_error'`` oder ``'error'``.
         """
         folder = normalize_watch_folder(folder)
+        url_error = self.validate_target_url(base_url)
+        if url_error is not None:
+            logger.warning("URL-Pr\u00fcfung abgelehnt (%s): %s", url_error, base_url)
+            return 'blocked', tr('err.url_blocked')
         client = NextcloudClient(
             base_url=base_url.rstrip('/'),
             username=username,
@@ -1365,6 +1516,12 @@ class WebApp:
             self.send_json(handler, 200, {
                 'status': 'error', 'exists': False,
                 'message': f'Die Nextcloud-URL{tr("err.url_scheme_suffix")}.',
+            })
+            return
+        if self.validate_target_url(base_url) is not None:
+            self.send_json(handler, 200, {
+                'status': 'blocked', 'exists': False,
+                'message': f'{tr("err.url_blocked")}',
             })
             return
         status, message = self.check_folder_exists(base_url, username, password, folder, verify_ssl=verify_ssl)
@@ -1584,6 +1741,8 @@ class WebApp:
             result['paperless'] = {'ok': False, 'message': f'{tr("err.pl_missing")}'}
         elif not re.match(r'^https?://', p_url):
             result['paperless'] = {'ok': False, 'message': f'URL{tr("err.url_scheme_suffix")}.'}
+        elif self.validate_target_url(p_url) is not None:
+            result['paperless'] = {'ok': False, 'message': f'{tr("err.url_blocked")}'}
         else:
             client = PaperlessClient(base_url=p_url, token=p_token, timeout=8)
             try:
@@ -1603,6 +1762,8 @@ class WebApp:
             result['nextcloud'] = {'ok': False, 'message': f'{tr("err.nc_missing")}'}
         elif not re.match(r'^https?://', n_url):
             result['nextcloud'] = {'ok': False, 'message': f'URL{tr("err.url_scheme_suffix")}.'}
+        elif self.validate_target_url(n_url) is not None:
+            result['nextcloud'] = {'ok': False, 'message': f'{tr("err.url_blocked")}'}
         else:
             client = NextcloudClient(base_url=n_url, username=n_user, password=n_pass,
                                      watch_folder=normalize_watch_folder(folder), timeout=8,
@@ -2006,8 +2167,9 @@ class WebApp:
                     parsed = yaml.safe_load(f)
                 if isinstance(parsed, dict):
                     existing = parsed
-            except yaml.YAMLError as e:
-                self.redirect(handler, '/config?error=' + (f'{tr("err.existing_invalid_yaml")}{e}'))
+            except yaml.YAMLError:
+                logger.warning("Bestehende config.yaml ist ung\u00fcltig; \u00c4nderung abgelehnt.")
+                self.redirect(handler, '/config?error=' + (f'{tr("err.existing_invalid_yaml")}'))
                 return
 
         new_config, errors = _parse_config_form(form)
@@ -2027,8 +2189,8 @@ class WebApp:
         try:
             content = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
             check = yaml.safe_load(content)
-        except yaml.YAMLError as e:
-            self.redirect(handler, '/config?error=' + (f'{tr("err.invalid_yaml")}{e}'))
+        except yaml.YAMLError:
+            self.redirect(handler, '/config?error=' + (f'{tr("err.invalid_yaml")}'))
             return
         if not isinstance(check, dict):
             self.redirect(handler, '/config?error=' + (f'{tr("err.not_dict")}'))
@@ -2046,7 +2208,7 @@ class WebApp:
             os.replace(tmp, path)
         except OSError as e:
             logger.error("Admin '%s': Schreiben von %s fehlgeschlagen: %s", user['username'], path, e)
-            self.redirect(handler, '/config?error=' + (f'{tr("err.write_failed")}{e}'))
+            self.redirect(handler, '/config?error=' + (f'{tr("err.write_failed")}'))
             return
         logger.info("Admin '%s' hat die Konfiguration '%s' aktualisiert.", user['username'], path)
         # Änderungen sofort übernehmen (ohne Neustart): webapp.allowed_ips + URL-Sperre
@@ -2079,15 +2241,28 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
     return WebAppHandler
 
 
-def create_server(app: WebApp, host: str = '127.0.0.1', port: int = 8080) -> ThreadingHTTPServer:
-    """Erstellt den HTTP-Server f\u00fcr die WebApp.
+def create_server(app: WebApp, host: str = '127.0.0.1', port: int = 8080,
+                  tls_cert: str | None = None, tls_key: str | None = None) -> ThreadingHTTPServer:
+    """Erstellt den HTTP-Server f\u00fcr die WebApp (optional mit TLS/HTTPS).
 
     Args:
         app: Die WebApp-Instanz.
         host: Host/IP zum Binden (Standard: ``127.0.0.1``, nur lokal erreichbar).
         port: Port (Standard: 8080).
+        tls_cert: Pfad zum TLS-Zertifikat (PEM). Mit ``tls_key`` aktiviert das HTTPS.
+        tls_key: Pfad zum TLS-Private-Key (PEM).
 
     Returns:
         Ein konfigurierter ThreadingHTTPServer (noch nicht gestartet).
     """
-    return ThreadingHTTPServer((host, port), make_handler(app))
+    server = ThreadingHTTPServer((host, port), make_handler(app))
+    tls_cert = tls_cert or app.tls_cert or None
+    tls_key = tls_key or app.tls_key or None
+    if tls_cert and tls_key:
+        import ssl
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certfile=tls_cert, keyfile=tls_key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        app.tls_enabled = True
+    return server
