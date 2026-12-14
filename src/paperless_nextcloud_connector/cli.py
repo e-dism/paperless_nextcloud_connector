@@ -215,20 +215,44 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Bootstrap: ersten Admin anlegen, falls noch keine Benutzer existieren
     if not app.db.has_users():
         admin_username = os.environ.get('PNC_ADMIN_USERNAME') or 'admin'
-        admin_password = os.environ.get('PNC_ADMIN_PASSWORD') or secrets.token_urlsafe(16)
+        admin_password = os.environ.get('PNC_ADMIN_PASSWORD')
+        generated = admin_password is None
+        if generated:
+            admin_password = secrets.token_urlsafe(16)
         app.db.create_user(admin_username, hash_password(admin_password), role='admin')
-        print("=" * 60)
-        print(f"Erster Start: Admin-Benutzer '{admin_username}' angelegt.")
-        print(f"Passwort: {admin_password}")
-        print("Bitte nach dem ersten Login \u00e4ndern! (Umgebungsvariablen PNC_ADMIN_USERNAME")
-        print("und PNC_ADMIN_PASSWORD oder generiertes Passwort oben verwenden.)")
-        print("=" * 60)
+        if generated:
+            # Generiertes Passwort nicht auf stdout/journal ausgeben, sondern in Datei (chmod 600)
+            pw_file = Path(str(args.db) + '.bootstrap-password')
+            fd = os.open(pw_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(f"{admin_username}:{admin_password}\n")
+            print("=" * 60)
+            print(f"Erster Start: Admin-Benutzer '{admin_username}' angelegt.")
+            print(f"Das Passwort wurde einmalig in '{pw_file}' geschrieben (chmod 600).")
+            print("Bitte nach dem ersten Login \u00e4ndern und die Datei anschlie\u00dfend l\u00f6schen!")
+            print("Alternativ PNC_ADMIN_PASSWORD in der Umgebung setzen.")
+            print("=" * 60)
+        else:
+            print(f"Erster Start: Admin-Benutzer '{admin_username}' angelegt "
+                  f"(Passwort aus PNC_ADMIN_PASSWORD).")
 
-    server = create_server(app, host=args.host, port=args.port)
+    # TLS: CLI-Argumente haben Vorrang vor webapp.tls_* aus der config.yaml
+    tls_cert = args.tls_cert or app.tls_cert or None
+    tls_key = args.tls_key or app.tls_key or None
+    if app.tls_enabled and not (tls_cert and tls_key):
+        print("Fehler: webapp.tls_enabled ist aktiv, aber tls_cert/tls_key fehlen "
+              "(config.yaml oder --tls-cert/--tls-key angeben).", file=sys.stderr)
+        return 1
+    if (tls_cert or tls_key) and not (tls_cert and tls_key):
+        print("Fehler: --tls-cert und --tls-key m\u00fcssen gemeinsam angegeben werden.", file=sys.stderr)
+        return 1
+
+    server = create_server(app, host=args.host, port=args.port, tls_cert=tls_cert, tls_key=tls_key)
+    scheme = 'https' if app.tls_enabled else 'http'
     # Hintergrund-Scheduler: auto_sync-Connectoren laufen automatisch im Scanintervall
     app.start_scheduler()
-    logger.info(f"WebApp l\u00e4uft auf http://{args.host}:{args.port} (Strg+C zum Beenden)")
-    print(f"WebApp erreichbar unter: http://{args.host}:{args.port}")
+    logger.info(f"WebApp l\u00e4uft auf {scheme}://{args.host}:{args.port} (Strg+C zum Beenden)")
+    print(f"WebApp erreichbar unter: {scheme}://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -349,6 +373,18 @@ def create_parser() -> argparse.ArgumentParser:
         '--log-file',
         default='',
         help='Optionale Log-Datei (zus\u00e4tzlich zur Konsole und zum Web-Log-Viewer)',
+    )
+    serve_parser.add_argument(
+        '--tls-cert',
+        default=None,
+        help='TLS-Zertifikat (PEM) f\u00fcr HTTPS. Ohne Angabe wird webapp.tls_cert aus der '
+             'config.yaml verwendet (Default: HTTP)',
+    )
+    serve_parser.add_argument(
+        '--tls-key',
+        default=None,
+        help='TLS-Private-Key (PEM) f\u00fcr HTTPS. Ohne Angabe wird webapp.tls_key aus der '
+             'config.yaml verwendet (Default: HTTP)',
     )
     serve_parser.set_defaults(func=cmd_serve)
 

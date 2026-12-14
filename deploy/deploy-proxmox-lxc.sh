@@ -33,7 +33,16 @@
 #   --start            Container nach Einrichtung starten
 #   --webapp yes|no    WebApp zusätzlich installieren (Default: ja; --webapp no zum Deaktivieren)
 #   --admin-user NAME  Admin-Benutzername der WebApp (Default: interaktiv nachfragen)
-#   --admin-password P Admin-Passwort der WebApp (Default: interaktiv, verdeckt nachfragen)
+#   --admin-password P Admin-Passwort der WebApp (Default: interaktiv, verdeckt nachfragen;
+#                      nicht-interaktiv wird ein Passwort generiert und nur in die .env
+#                      (chmod 600) geschrieben, nicht ins Log)
+#   --allowed-ips LIST Kommagetrennte IPs/Netzwerke, die auf die WebApp zugreifen dürfen
+#                      (z.B. "192.168.1.0/24,10.0.0.5"; leer = keine Einschränkung).
+#                      Wird in config.yaml als webapp.allowed_ips eingetragen.
+#   --webapp-tls yes|no|ask  WebApp per TLS/HTTPS ausliefern (Default: no; interaktiv wird
+#                      nachgefragt). Zertifikat/Schlüssel siehe --tls-cert/--tls-key.
+#   --tls-cert FILE    TLS-Zertifikat (PEM), wird in den Container kopiert
+#   --tls-key FILE     TLS-Private-Key (PEM), wird in den Container kopiert
 #   --root-password PW  Root-Passwort des Containers (Default: leer = Autologin an der Konsole)
 #   --help             Diese Hilfe anzeigen
 #
@@ -72,6 +81,10 @@ START_CONTAINER=false
 OS_TEMPLATE=""
 DRY_RUN=false
 WEBAPP="ask"
+WEBAPP_TLS="ask"
+ALLOWED_IPS=""
+TLS_CERT_FILE=""
+TLS_KEY_FILE=""
 ADMIN_USER=""
 ADMIN_PASSWORD=""
 ROOT_PASSWORD=""
@@ -326,9 +339,10 @@ ask_admin_credentials() {
                 echo "Das Passwort darf nicht leer sein."
             done
         else
-            # nicht-interaktiv: zufälliges Passwort generieren und einmalig ausgeben
+            # nicht-interaktiv: zufälliges Passwort generieren (wird nur in die .env
+            # mit chmod 600 geschrieben, nie ins Log/Protokoll ausgegeben)
             ADMIN_PASSWORD="$(head -c 24 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')"
-            log "Kein --admin-password angegeben — generiertes Admin-Passwort: $ADMIN_PASSWORD"
+            log "Kein --admin-password angegeben — Passwort wurde generiert und wird nur in die .env (chmod 600) eingetragen."
         fi
     fi
 }
@@ -474,6 +488,10 @@ while [[ $# -gt 0 ]]; do
         --webapp)       WEBAPP="$2"; shift 2 ;;
         --admin-user)   ADMIN_USER="$2"; shift 2 ;;
         --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
+        --allowed-ips)  ALLOWED_IPS="$2"; shift 2 ;;
+        --webapp-tls)   WEBAPP_TLS="$2"; shift 2 ;;
+        --tls-cert)     TLS_CERT_FILE="$2"; shift 2 ;;
+        --tls-key)      TLS_KEY_FILE="$2"; shift 2 ;;
         --root-password)  ROOT_PASSWORD="$2"; shift 2 ;;
         --dry-run)      DRY_RUN=true; shift ;;
         --help|-h)      usage ;;
@@ -537,6 +555,35 @@ esac
 
 if [[ "$WEBAPP" == "yes" ]]; then
     ask_admin_credentials
+
+    # TLS/HTTPS für die WebApp (optional; Default: nein)
+    case "$WEBAPP_TLS" in
+        yes|no) ;;
+        ask)
+            if [[ "$DRY_RUN" == true ]]; then
+                WEBAPP_TLS="no"
+            elif [[ -t 0 ]]; then
+                if ask_yes_no "Soll die WebApp per TLS/HTTPS (https) ausgeliefert werden?" "no"; then
+                    WEBAPP_TLS="yes"
+                else
+                    WEBAPP_TLS="no"
+                fi
+            else
+                WEBAPP_TLS="no"
+            fi
+            ;;
+        *) err "Ungültiger Wert für --webapp-tls: $WEBAPP_TLS (erlaubt: yes|no|ask)" ;;
+    esac
+    if [[ "$WEBAPP_TLS" == "yes" ]]; then
+        if [[ -z "$TLS_CERT_FILE" || -z "$TLS_KEY_FILE" ]]; then
+            if [[ -t 0 && "$DRY_RUN" == false ]]; then
+                ask_value "Pfad zum TLS-Zertifikat (PEM)" TLS_CERT_FILE ""
+                ask_value "Pfad zum TLS-Private-Key (PEM)" TLS_KEY_FILE ""
+            fi
+        fi
+        [[ -n "$TLS_CERT_FILE" && -f "$TLS_CERT_FILE" ]] || err "--webapp-tls yes erfordert ein gültiges --tls-cert FILE."
+        [[ -n "$TLS_KEY_FILE" && -f "$TLS_KEY_FILE" ]] || err "--webapp-tls yes erfordert ein gültiges --tls-key FILE."
+    fi
 fi
 
 # Root-Passwort für den Container abfragen (nur interaktiv; leer = Autologin ohne Passwort)
@@ -557,6 +604,8 @@ log "Disk:          ${DISK_SIZE}GB"
 log "Unprivileged:  $UNPRIVILEGED"
 log "WebApp:        $WEBAPP"
 [[ "$WEBAPP" == "yes" ]] && log "WebApp-Admin:  $ADMIN_USER"
+[[ "$WEBAPP" == "yes" && -n "$ALLOWED_IPS" ]] && log "WebApp-IP-Allowlist: $ALLOWED_IPS"
+[[ "$WEBAPP" == "yes" ]] && log "WebApp-TLS:    $WEBAPP_TLS"
 [[ -n "$REPO_URL"  ]] && log "Repo-URL:      $REPO_URL"
 [[ -n "$REPO_PATH" ]] && log "Repo-Pfad:     $REPO_PATH"
 log "======================"
@@ -600,11 +649,12 @@ pct exec "$CTID" -- bash -c '
     export DEBIAN_FRONTEND=noninteractive
     export LC_ALL=C
     apt-get update -qq
-    apt-get install -y -qq python3 python3-venv curl git systemd systemd-sysv
+    apt-get install -y -qq python3 python3-venv python3-pip curl git systemd systemd-sysv
 
-    # uv installieren (falls nicht vorhanden)
+    # uv installieren (falls nicht vorhanden) — als Paket ueber pip statt
+    # ungeprueftem curl|sh (Supply-Chain-Schutz)
     if ! command -v uv &>/dev/null; then
-        curl -LsSf https://astral.sh/uv/install.sh | sh
+        python3 -m pip install --quiet --break-system-packages uv
         export PATH="$HOME/.local/bin:$PATH"
     fi
 
@@ -755,6 +805,48 @@ pct exec "$CTID" -- bash -c "
 "
 
 # =============================================================================
+# 5b. WebApp-Sicherheitseinstellungen (IP-Allowlist, TLS) in config.yaml eintragen
+# =============================================================================
+if [[ "$WEBAPP" == "yes" && ( -n "$ALLOWED_IPS" || "$WEBAPP_TLS" == "yes" ) ]]; then
+    log "Trage WebApp-Sicherheitseinstellungen in config.yaml ein (allowed_ips/tls)..."
+    if [[ "$WEBAPP_TLS" == "yes" ]]; then
+        pct_run push "$CTID" "$TLS_CERT_FILE" /etc/ssl/pnc-webapp-cert.pem
+        pct_run push "$CTID" "$TLS_KEY_FILE" /etc/ssl/pnc-webapp-key.pem
+        pct_exec "$CTID" -- bash -c "chmod 644 /etc/ssl/pnc-webapp-cert.pem; chmod 600 /etc/ssl/pnc-webapp-key.pem"
+    fi
+    pct_exec "$CTID" -- bash -c "
+        set -euo pipefail
+        cd '$CONTAINER_APP_DIR'
+        [[ -f config.yaml ]] || cp config.example.yaml config.yaml
+        TLS_ENABLED='$WEBAPP_TLS' ALLOWED_IPS='$ALLOWED_IPS' \
+            .venv/bin/python - << 'PYEOF'
+import os
+import yaml
+
+path = 'config.yaml'
+with open(path, 'r', encoding='utf-8') as f:
+    cfg = yaml.safe_load(f) or {}
+if not isinstance(cfg, dict):
+    cfg = {}
+webapp = cfg.get('webapp') if isinstance(cfg.get('webapp'), dict) else {}
+if os.environ.get('ALLOWED_IPS'):
+    webapp['allowed_ips'] = [s.strip() for s in os.environ['ALLOWED_IPS'].split(',') if s.strip()]
+if os.environ.get('TLS_ENABLED') == 'yes':
+    webapp['tls_enabled'] = True
+    webapp['tls_cert'] = '/etc/ssl/pnc-webapp-cert.pem'
+    webapp['tls_key'] = '/etc/ssl/pnc-webapp-key.pem'
+else:
+    webapp['tls_enabled'] = False
+cfg['webapp'] = webapp
+with open(path, 'w', encoding='utf-8') as f:
+    yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+PYEOF
+        chmod 600 config.yaml
+    "
+    log "config.yaml aktualisiert (webapp.allowed_ips / webapp.tls_*)."
+fi
+
+# =============================================================================
 # 6. Systemd-Service erstellen
 # =============================================================================
 log "Erstelle systemd-Service..."
@@ -860,18 +952,22 @@ log "Hostname:      $HOSTNAME"
 log "App-Verzeichnis: $CONTAINER_APP_DIR"
 log ""
 if [[ "$WEBAPP" == "yes" ]]; then
+    WEBAPP_SCHEME="http"
+    [[ "$WEBAPP_TLS" == "yes" ]] && WEBAPP_SCHEME="https"
     if [[ "$DRY_RUN" == false ]]; then
         # Tatsächliche Container-IP ermitteln und Service-Status prüfen
         CT_IP="$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}' || true)"
         if pct exec "$CTID" -- systemctl is-active --quiet paperless-connector-webapp.service 2>/dev/null; then
-            log "WebApp:        http://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER) — Service aktiv"
+            log "WebApp:        ${WEBAPP_SCHEME}://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER) — Service aktiv"
         else
             warn "WebApp-Service läuft NICHT! Logs: pct exec $CTID -- journalctl -u paperless-connector-webapp -n 50"
-            log "WebApp:        http://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER)"
+            log "WebApp:        ${WEBAPP_SCHEME}://${CT_IP:-<Container-IP>}:8080 (Admin: $ADMIN_USER)"
         fi
         log "               (erreichbar über die Container-IP, nicht die Proxmox-Host-IP)"
+        [[ -n "$ALLOWED_IPS" ]] && log "               (IP-Allowlist aktiv: $ALLOWED_IPS)"
+        [[ "$WEBAPP_TLS" == "yes" ]] && log "               (TLS aktiv — Zertifikat/Schlüssel unter /etc/ssl/pnc-webapp-*.pem)"
     else
-        log "WebApp:        http://<Container-IP>:8080 (Admin: $ADMIN_USER)"
+        log "WebApp:        ${WEBAPP_SCHEME}://<Container-IP>:8080 (Admin: $ADMIN_USER)"
     fi
     log ""
 fi

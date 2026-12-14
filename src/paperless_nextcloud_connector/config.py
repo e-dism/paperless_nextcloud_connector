@@ -107,6 +107,11 @@ class WebappConfig:
             ``nextcloud.base_url``) und im Connector-Formular schreibgesch\u00fctzt.
         paperless_base_url: Systemweite Paperless-Basis-URL (nur relevant bei lock_base_urls).
         nextcloud_base_url: Systemweite Nextcloud-Basis-URL (nur relevant bei lock_base_urls).
+        tls_enabled: WebApp \u00fcber HTTPS ausliefern (Zertifikat/Schl\u00fcssel siehe tls_cert/tls_key).
+        tls_cert: Pfad zum TLS-Zertifikat (PEM) f\u00fcr die WebApp.
+        tls_key: Pfad zum TLS-Private-Key (PEM) f\u00fcr die WebApp.
+        block_private_urls: Wenn ``True``, werden Ziel-URLs in privaten/loopback-Netzwerken
+            bei Connector-Tests und Live-Pr\u00fcfungen abgelehnt (SSRF-Schutz).
     """
 
     allowed_ips: list[str] = field(default_factory=list)
@@ -115,6 +120,10 @@ class WebappConfig:
     nextcloud_base_url: str = ""
     nextcloud_verify_ssl: bool = True
     sync_poll_interval: int = 10
+    tls_enabled: bool = False
+    tls_cert: str = ""
+    tls_key: str = ""
+    block_private_urls: bool = False
 
 
 @dataclass
@@ -383,6 +392,10 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
         nextcloud_base_url=_base_url('nextcloud'),
         nextcloud_verify_ssl=nc_verify_ssl,
         sync_poll_interval=sync_poll,
+        tls_enabled=bool(data.get('tls_enabled', False)),
+        tls_cert=str(data.get('tls_cert', '') or ''),
+        tls_key=str(data.get('tls_key', '') or ''),
+        block_private_urls=bool(data.get('block_private_urls', False)),
     )
 
 

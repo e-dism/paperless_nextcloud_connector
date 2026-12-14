@@ -52,9 +52,15 @@ paperless-nextcloud-connector serve
 
 # Beim ersten Start wird ein Admin-Benutzer angelegt (Name aus PNC_ADMIN_USERNAME,
 # Standard: "admin"). Passwort kommt aus PNC_ADMIN_PASSWORD oder wird generiert
-# und einmalig ausgegeben:
+# und einmalig in connector.db.bootstrap-password geschrieben (chmod 600,
+# wird nicht auf stdout/Logs ausgegeben):
 export PNC_ADMIN_USERNAME="admin"
 export PNC_ADMIN_PASSWORD="mein-admin-passwort"
+
+# Optional: WebApp per HTTPS ausliefern (TLS ist optional; alternativ einen
+# Reverse-Proxy davor setzen). Zertifikat/Schlüssel auch über webapp.tls_* in config.yaml:
+paperless-nextcloud-connector serve --host 0.0.0.0 --port 8443 \
+    --tls-cert /etc/ssl/cert.pem --tls-key /etc/ssl/key.pem
 ```
 
 Die WebApp bietet:
@@ -66,6 +72,7 @@ Die WebApp bietet:
 - Sync-Verlauf pro Benutzer (Benutzer sehen nur ihre eigenen Syncs; Admins alle) inkl. „Sync starten“ pro Connector
 - Admin-Tab zum systemweiten Bearbeiten der `config.yaml` (YAML-validiert, atomar gespeichert)
 - Optionale IP-Allowlist über `webapp.allowed_ips` in der `config.yaml` (z. B. `["127.0.0.1", "192.168.1.0/24"]`), live ohne Neustart änderbar
+- Sicherheit: Zugangsdaten werden verschlüsselt in der SQLite-DB gespeichert (Schlüssel aus `PNC_DB_KEY` oder `<db>.key`, chmod 600), Session-Tokens nur als SHA-256-Hash, Login-Rate-Limit (5 Fehlversuche / 15 Min. -> 429), CSRF-Schutz inkl. Login-Formular, globales POST-Body-Limit (1 MB), SSRF-Schutz für Ziel-URLs (Loopback/Link-Local immer blockiert, private Netze über `webapp.block_private_urls`), Security-Header und optional TLS (`webapp.tls_enabled` / `--tls-cert`/`--tls-key`)
 
 Details siehe [WebApp-Dokumentation](docs/source/de/webapp.rst).
 

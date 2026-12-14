@@ -8,10 +8,14 @@ Watch-Ordner und Paperless-Tags).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 import threading
 from pathlib import Path
+
+from .crypto import decrypt, encrypt, get_db_key, is_encrypted
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -74,17 +78,24 @@ class Database:
         path: Pfad zur SQLite-Datei.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, key: bytes | None = None) -> None:
         """Initialisiert die Datenbank und legt das Schema an.
 
         Args:
             path: Pfad zur SQLite-Datei (z.B. ``connector.db``).
+            key: Schl\u00fcssel f\u00fcr die Verschl\u00fcsselung der Credentials. Wenn nicht
+                angegeben, wird er aus ``PNC_DB_KEY`` bzw. ``<db>.key`` ermittelt.
         """
         self.path = str(path)
+        self._key = key if key is not None else get_db_key(self.path)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
         with self._lock, self._conn:
             self._conn.executescript(SCHEMA)
             # Migration: verify_ssl-Spalte bei älteren Datenbanken nachziehen
@@ -105,6 +116,48 @@ class Database:
                 self._conn.execute(
                     "ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'")
                 self._conn.commit()
+            self._migrate_encrypt_credentials()
+            self._migrate_hash_sessions()
+
+    def _migrate_encrypt_credentials(self) -> None:
+        """Verschl\u00fcsselt Klartext-Credentials in bestehenden Connectoren (einmalig)."""
+        rows = self._conn.execute(
+            "SELECT id, paperless_token, nextcloud_password FROM connectors").fetchall()
+        for row in rows:
+            updates = {}
+            if not is_encrypted(row['paperless_token']):
+                updates['paperless_token'] = encrypt(row['paperless_token'], self._key)
+            if not is_encrypted(row['nextcloud_password']):
+                updates['nextcloud_password'] = encrypt(row['nextcloud_password'], self._key)
+            if updates:
+                sets = ', '.join(f"{k} = ?" for k in updates)
+                self._conn.execute(
+                    f"UPDATE connectors SET {sets} WHERE id = ?",
+                    (*updates.values(), row['id']))
+        self._conn.commit()
+
+    def _migrate_hash_sessions(self) -> None:
+        """Ersetzt Klartext-Session-Tokens durch SHA-256-Hashes (bestehende Sessions bleiben g\u00fcltig)."""
+        rows = self._conn.execute("SELECT token FROM sessions").fetchall()
+        for row in rows:
+            token = row['token']
+            if len(token) == 64:
+                continue  # bereits ein Hash
+            self._conn.execute(
+                "UPDATE sessions SET token = ? WHERE token = ?",
+                (hashlib.sha256(token.encode('utf-8')).hexdigest(), token))
+        self._conn.commit()
+
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+    def _decrypt_row(self, row: sqlite3.Row) -> sqlite3.Row:
+        data = dict(row)
+        for field in ('paperless_token', 'nextcloud_password'):
+            if field in data and data[field]:
+                data[field] = decrypt(data[field], self._key)
+        return data  # type: ignore[return-value]
 
     def close(self) -> None:
         """Schlie\u00dft die Datenbankverbindung."""
@@ -210,11 +263,11 @@ class Database:
     # ------------------------------------------------------------------
 
     def create_session(self, token: str, user_id: int, expires_at: str) -> None:
-        """Speichert eine Login-Session."""
+        """Speichert eine Login-Session (nur der SHA-256-Hash des Tokens wird abgelegt)."""
         with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at),
+                (self._hash_token(token), user_id, expires_at),
             )
 
     def get_session_user(self, token: str) -> sqlite3.Row | None:
@@ -224,14 +277,14 @@ class Database:
             cur = self._conn.execute(
                 "SELECT u.id, u.username, u.role, u.lang FROM sessions s "
                 "JOIN users u ON u.id = s.user_id WHERE s.token = ?",
-                (token,),
+                (self._hash_token(token),),
             )
             return cur.fetchone()
 
     def delete_session(self, token: str) -> None:
         """L\u00f6scht eine Session (Logout)."""
         with self._lock, self._conn:
-            self._conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            self._conn.execute("DELETE FROM sessions WHERE token = ?", (self._hash_token(token),))
 
     # ------------------------------------------------------------------
     # Connectoren
@@ -266,10 +319,10 @@ class Database:
                     user_id,
                     name,
                     paperless_base_url,
-                    paperless_token,
+                    encrypt(paperless_token, self._key),
                     nextcloud_base_url,
                     nextcloud_username,
-                    nextcloud_password,
+                    encrypt(nextcloud_password, self._key),
                     watch_folder,
                     json.dumps(paperless_tags, ensure_ascii=False),
                     1 if verify_ssl else 0,
@@ -278,15 +331,16 @@ class Database:
             )
             return int(cur.lastrowid)
 
-    def get_connector(self, connector_id: int) -> sqlite3.Row | None:
-        """L\u00e4dt einen Connector anhand seiner ID."""
+    def get_connector(self, connector_id: int) -> dict | None:
+        """L\u00e4dt einen Connector anhand seiner ID (Credentials entschl\u00fcsselt)."""
         with self._lock:
             cur = self._conn.execute(
                 "SELECT * FROM connectors WHERE id = ?", (connector_id,)
             )
-            return cur.fetchone()
+            row = cur.fetchone()
+            return self._decrypt_row(row) if row is not None else None
 
-    def list_connectors(self, user_id: int | None = None) -> list[sqlite3.Row]:
+    def list_connectors(self, user_id: int | None = None) -> list[dict]:
         """Listet Connectoren \u2014 alle (Admin) oder nur die eines Benutzers.
 
         Args:
@@ -304,7 +358,7 @@ class Database:
                     "JOIN users u ON u.id = c.user_id WHERE c.user_id = ? ORDER BY c.name",
                     (user_id,),
                 )
-            return cur.fetchall()
+            return [self._decrypt_row(row) for row in cur.fetchall()]
 
     def update_connector(
         self,
@@ -332,10 +386,10 @@ class Database:
                 (
                     name,
                     paperless_base_url,
-                    paperless_token,
+                    encrypt(paperless_token, self._key),
                     nextcloud_base_url,
                     nextcloud_username,
-                    nextcloud_password,
+                    encrypt(nextcloud_password, self._key),
                     watch_folder,
                     json.dumps(paperless_tags, ensure_ascii=False),
                     1 if verify_ssl else 0,

@@ -52,9 +52,15 @@ paperless-nextcloud-connector serve
 
 # On first start an admin user is created (name from PNC_ADMIN_USERNAME,
 # default: "admin"). The password comes from PNC_ADMIN_PASSWORD or is
-# generated and printed once:
+# generated and written once to connector.db.bootstrap-password (chmod 600,
+# never printed to stdout/logs):
 export PNC_ADMIN_USERNAME="admin"
 export PNC_ADMIN_PASSWORD="my-admin-password"
+
+# Optional: serve the web app over HTTPS (TLS is optional; alternatively put a
+# reverse proxy in front). Cert/key can also be set via webapp.tls_* in config.yaml:
+paperless-nextcloud-connector serve --host 0.0.0.0 --port 8443 \
+    --tls-cert /etc/ssl/cert.pem --tls-key /etc/ssl/key.pem
 
 ```
 
@@ -64,6 +70,7 @@ The web app offers:
 - Setting the Nextcloud watch folder and the Paperless tags by each user
 - Insight into the application logging with filters
 - Optional IP allowlist via `webapp.allowed_ips` in `config.yaml` (e.g. `["127.0.0.1", "192.168.1.0/24"]`)
+- Security: credentials are stored encrypted in the SQLite DB (key from `PNC_DB_KEY` or `<db>.key`, chmod 600), session tokens only as SHA-256 hashes, login rate-limiting (5 failures / 15 min -> 429), CSRF protection incl. login form, global POST body limit (1 MB), SSRF protection for target URLs (loopback/link-local always blocked, private ranges via `webapp.block_private_urls`), security headers, and optional TLS (`webapp.tls_enabled` / `--tls-cert`/`--tls-key`)
 - Per-user sync history (users only see their own syncs; admins see all) incl. "start sync" per connector
 - Admin tab for editing the system-wide `config.yaml` (YAML-validated, saved atomically)
 
