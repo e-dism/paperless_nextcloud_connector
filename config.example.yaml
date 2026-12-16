@@ -63,3 +63,14 @@ webapp:
   # SSRF-Schutz: private/Loopback-Ziel-URLs bei Connector-Tests ablehnen.
   # Deaktivieren, wenn Paperless/Nextcloud im LAN (private IPs) erreichbar sind.
   block_private_urls: false
+
+# Auto-Update (nur sinnvoll im LXC-Container mit Git-Repo, siehe deploy/)
+update:
+  # Automatisch auf neue Version von GitHub main prüfen und aktualisieren.
+  enabled: true
+  # Prüfintervall mit Einheit: 30m = Minuten, 12h = Stunden, 1d = Tage (Default: 1d)
+  interval: "1d"
+  # Verhalten nach einem Update:
+  #   restart = Services automatisch neu starten, Admins per Popup in der WebApp informieren
+  #   notify  = nur Popup in der WebApp anzeigen, Services nicht automatisch neu starten
+  on_update: "restart"

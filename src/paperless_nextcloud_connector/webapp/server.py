@@ -21,8 +21,10 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import tempfile
 import threading
+from pathlib import Path
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from http import cookies
@@ -37,8 +39,11 @@ from ..config import (
     NextcloudConfig,
     PaperlessConfig,
     SyncConfig,
+    UPDATE_ACTIONS,
+    UPDATE_ACTION_DEFAULT,
     WebappConfig,
     load_webapp_config,
+    parse_update_interval,
 )
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
 from ..paperless_client import PaperlessAuthError, PaperlessClient, PaperlessError
@@ -421,9 +426,21 @@ CONFIG_SCHEMA = [
         ('tls_key', 'TLS-Private-Key (PEM, Pfad auf dem Server)', 'text', ''),
         ('block_private_urls', 'Private/Loopback-Ziel-URLs bei Connector-Tests ablehnen (SSRF-Schutz; deaktivieren, wenn Paperless/Nextcloud im LAN erreichbar sind)', 'checkbox', False),
     ]),
+    ('update', 'Auto-Update (GitHub main)', [
+        ('enabled', 'Automatisch auf neue Version von GitHub main prüfen und aktualisieren', 'checkbox', True),
+        ('interval', 'Prüfintervall (z.B. 30m = Minuten, 12h = Stunden, 1d = Tage)', 'text', '1d'),
+        ('on_update', 'Nach einem Update: Services automatisch neu starten (Admins per Popup informieren) ODER nur Popup in der WebApp anzeigen', 'select', 'restart'),
+    ]),
 ]
 
 LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
+
+
+def _select_options(field: str) -> list[str]:
+    """Optionen f\u00fcr Select-Felder des Konfigurationsformulars."""
+    if field == 'on_update':
+        return list(UPDATE_ACTIONS)
+    return LOG_LEVELS
 
 
 def _config_value(config: dict, section: str, field: str, default):
@@ -459,7 +476,8 @@ def _parse_config_form(form: dict) -> tuple[dict, list[str]]:
             elif ftype == 'list':
                 sec[field] = [t.strip() for t in re.split(r'[,\n]', raw or '') if t.strip()]
             elif ftype == 'select':
-                sec[field] = raw if raw in LOG_LEVELS else str(default)
+                valid = _select_options(field)
+                sec[field] = raw if raw in valid else str(default)
             else:
                 sec[field] = raw if raw is not None else ''
         config[section] = sec
@@ -551,6 +569,14 @@ class WebApp:
         self.tls_cert = ''
         self.tls_key = ''
         self.block_private_urls = False
+        # Auto-Update (GitHub main) — Default: aktiv, täglich
+        self.update_enabled = True
+        self.update_interval = '1d'
+        self.update_on_update = UPDATE_ACTION_DEFAULT
+        self._update_state_file = self.db.path + '.last-update-check'
+        self._update_notice_file = self.db.path + '.update-notice.json'
+        self._update_running = False
+        self.update_notice = self._load_update_notice()
         # Brute-Force-Schutz: fehlgeschlagene Logins pro (IP, Benutzername)
         self._login_failures: dict[str, tuple[int, float]] = {}
         self._login_lock = threading.Lock()
@@ -587,9 +613,13 @@ class WebApp:
         self.tls_cert = cfg.tls_cert
         self.tls_key = cfg.tls_key
         self.block_private_urls = cfg.block_private_urls
-        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s, tls=%s, block_private_urls=%s",
+        self.update_enabled = cfg.update_enabled
+        self.update_interval = cfg.update_interval
+        self.update_on_update = cfg.update_on_update
+        logger.info("WebApp-Einstellungen neu geladen (%s): allowed_ips=%s, lock_base_urls=%s, tls=%s, block_private_urls=%s, update=%s/%s",
                     self.config_path, ', '.join(cfg.allowed_ips) or '(leer)',
-                    cfg.lock_base_urls, cfg.tls_enabled, cfg.block_private_urls)
+                    cfg.lock_base_urls, cfg.tls_enabled, cfg.block_private_urls,
+                    cfg.update_enabled, cfg.update_interval)
 
     @property
     def base_urls_locked(self) -> bool:
@@ -761,6 +791,7 @@ class WebApp:
             user_box = ''
         notice_html = f'<div class="notice">{esc(notice)}</div>' if notice else ''
         error_html = f'<div class="error">{esc(error)}</div>' if error else ''
+        update_popup = self._update_notice_html(user) if user else ''
         return f"""<!DOCTYPE html>
 <html lang="{get_lang()}">
 <head>
@@ -776,6 +807,7 @@ class WebApp:
 {notice_html}{error_html}
 {content}
 </main>
+{update_popup}
 </body>
 </html>"""
 
@@ -980,6 +1012,7 @@ class WebApp:
             ('POST', r'^/users/(\d+)/edit$', self.route_user_edit_post, True),
             ('POST', r'^/users/(\d+)/delete$', self.route_user_delete, True),
             ('GET', r'^/logs$', self.route_logs, True),
+            ('POST', r'^/update-notice/dismiss$', self.route_update_notice_dismiss, True),
         ]
 
         for r_method, pattern, func, needs_auth in routes:
@@ -1713,6 +1746,18 @@ class WebApp:
         self.send_html(handler, 200, self.page(f'{tr("nav.logs")}', content, user))
 
 
+    def route_update_notice_dismiss(self, handler, user, token, query, form) -> None:
+        """Schlie\u00dft das Update-Popup (nur Admins, CSRF)."""
+        if user['role'] != 'admin':
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.admin_only")}</p></div>', user))
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
+            return
+        self._dismiss_update_notice()
+        logger.info("Admin '%s' hat die Update-Benachrichtigung geschlossen.", user['username'])
+        self.redirect(handler, '/')
+
     def route_test_connection(self, handler, user, token, query, form) -> None:
         """AJAX-Endpunkt: testet Paperless- und Nextcloud-Verbindung mit den eingegebenen Daten.
 
@@ -1843,9 +1888,132 @@ class WebApp:
                 self._run_due_syncs()
             except Exception as e:
                 logger.error("Fehler im Sync-Scheduler: %s", e)
+            try:
+                self._run_due_update_check()
+            except Exception as e:
+                logger.error("Fehler im Auto-Update-Check: %s", e)
             # Jede Sekunde aufwachen: reagiert so schnell auf Stop und Config-Reloads
             self._scheduler_stop.wait(1)
         logger.info("Sync-Scheduler gestoppt.")
+
+    # ------------------------------------------------------------------
+    # Auto-Update: prüft in konfigurierbarem Intervall auf GitHub main
+    # ------------------------------------------------------------------
+
+    def _load_update_notice(self) -> dict | None:
+        """L\u00e4dt die ausstehende Update-Benachrichtigung (Popup f\u00fcr Admins) aus der State-Datei."""
+        try:
+            data = json.loads(Path(self._update_notice_file).read_text(encoding='utf-8'))
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+
+    def _save_update_notice(self, version: str, restarted: bool) -> None:
+        """Speichert die Update-Benachrichtigung persistent (Popup \u00fcberlebt auch einen Restart)."""
+        notice = {
+            'version': version,
+            'time': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            'restarted': restarted,
+        }
+        try:
+            Path(self._update_notice_file).write_text(
+                json.dumps(notice, ensure_ascii=False), encoding='utf-8')
+        except OSError as e:
+            logger.warning("Update-Notice nicht speicherbar: %s", e)
+            return
+        self.update_notice = notice
+
+    def _dismiss_update_notice(self) -> None:
+        """Verwirft die Update-Benachrichtigung (Popup schlie\u00dfen)."""
+        self.update_notice = None
+        try:
+            Path(self._update_notice_file).unlink()
+        except OSError:
+            pass
+
+    def _update_notice_html(self, user: dict) -> str:
+        """Rendert das Update-Popup (nur f\u00fcr Admins, wenn eine Benachrichtigung aussteht)."""
+        if not self.update_notice or user.get('role') != 'admin':
+            return ''
+        n = self.update_notice
+        body_key = 'update.notice.body_restart' if n.get('restarted') else 'update.notice.body_notify'
+        return f"""
+<div class="modal-overlay open" id="modal-update-notice">
+<div class="modal">
+<h3>{esc(tr('update.notice.title'))}</h3>
+<p>{esc(tr(body_key, version=n.get('version', '?'), time=n.get('time', '')))}</p>
+<form method="post" action="/update-notice/dismiss">
+<input type="hidden" name="csrf" value="{esc(user.get('csrf', ''))}">
+<button type="submit">{esc(tr('ui.dismiss'))}</button>
+</form>
+</div>
+</div>"""
+
+    def _run_due_update_check(self) -> None:
+        """Prüft, ob das Auto-Update-Intervall abgelaufen ist, und startet ggf. die Prüfung."""
+        if not self.update_enabled or self._update_running:
+            return
+        interval = parse_update_interval(self.update_interval)
+        now = datetime.now(timezone.utc).timestamp()
+        try:
+            last = float(Path(self._update_state_file).read_text().strip())
+        except (OSError, ValueError):
+            last = 0.0
+        if now - last < interval:
+            return
+        # Zeitstempel vor dem Lauf setzen, damit ein hängender/fehlschlagender
+        # Lauf nicht bei jedem Scheduler-Tick erneut startet
+        try:
+            Path(self._update_state_file).write_text(str(now))
+        except OSError as e:
+            logger.warning("Auto-Update: State-Datei %s nicht schreibbar: %s",
+                           self._update_state_file, e)
+            return
+        self._update_running = True
+        threading.Thread(target=self._auto_update, daemon=True, name='auto-update').start()
+
+    def _auto_update(self) -> None:
+        """Hintergrund-Thread: prüft GitHub main und führt bei neuer Version deploy/update aus."""
+        try:
+            app_dir = Path(os.environ.get('PNC_APP_DIR') or '/opt/paperless-nextcloud-connector')
+            if not (app_dir / '.git').is_dir():
+                # Fallback: Repo-Root relativ zum installierten Paket (Entwicklung)
+                app_dir = Path(__file__).resolve().parents[3]
+            if not (app_dir / '.git').is_dir():
+                logger.info("Auto-Update übersprungen: kein Git-Repository gefunden.")
+                return
+            branch = os.environ.get('PNC_UPDATE_BRANCH') or 'main'
+            env = dict(os.environ)
+            env['PATH'] = os.path.expanduser('~/.local/bin') + os.pathsep + env.get('PATH', '')
+            env['APP_DIR'] = str(app_dir)
+            logger.info("Auto-Update: prüfe %s auf neue Version (Branch %s)...", app_dir, branch)
+            subprocess.run(['git', '-C', str(app_dir), 'fetch', 'origin', branch],
+                           check=True, capture_output=True, text=True, env=env, timeout=120)
+            local = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', 'HEAD'],
+                                   check=True, capture_output=True, text=True, env=env).stdout.strip()
+            remote = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', f'origin/{branch}'],
+                                    check=True, capture_output=True, text=True, env=env).stdout.strip()
+            if local == remote:
+                logger.info("Auto-Update: bereits aktuell (%s).", local[:8])
+                return
+            restart = self.update_on_update == 'restart'
+            logger.info("Auto-Update: neue Version gefunden (%s -> %s), starte Update (Modus: %s)...",
+                        local[:8], remote[:8], self.update_on_update)
+            # Admins per Popup informieren (Notice \u00fcberlebt auch den Service-Restart)
+            self._save_update_notice(remote[:12], restarted=restart)
+            if not restart:
+                env['SKIP_RESTART'] = '1'  # nur aktualisieren, Services nicht neu starten
+            result = subprocess.run([str(app_dir / 'deploy' / 'update')],
+                                    capture_output=True, text=True, env=env, timeout=600)
+            if result.returncode == 0:
+                logger.info("Auto-Update erfolgreich abgeschlossen.")
+            else:
+                logger.error("Auto-Update fehlgeschlagen (Exit %s): %s",
+                             result.returncode, (result.stderr or result.stdout)[-500:])
+        except Exception as e:
+            logger.error("Auto-Update abgebrochen: %s", e)
+        finally:
+            self._update_running = False
 
     def _run_due_syncs(self) -> None:
         """Startet für alle fälligen auto_sync-Connectoren einen Sync-Lauf (Trigger 'auto').
@@ -2073,8 +2241,8 @@ class WebApp:
                         f'<input type="checkbox" id="{fid}" name="{esc(name)}"{checked}> {esc(label)}</label>')
                 elif ftype == 'select':
                     options = ''.join(
-                        f'<option value="{l}"{" selected" if str(value) == l else ""}>{l}</option>'
-                        for l in LOG_LEVELS)
+                        f'<option value="{l}"{" selected" if str(value) == l else ""}>{esc(l)}</option>'
+                        for l in _select_options(field))
                     rows.append(
                         f'<label for="{fid}">{esc(label)}</label>'
                         f'<select id="{fid}" name="{esc(name)}" style="width:auto">{options}</select>')
