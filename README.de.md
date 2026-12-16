@@ -85,6 +85,15 @@ Wichtige Optionen in `config.yaml`:
 ```yaml
 nextcloud:
   verify_ssl: false  # Bei selbstsignierten Zertifikaten im lokalen Netzwerk
+
+# Auto-Update (nur sinnvoll im LXC-Container mit Git-Repo, siehe deploy/):
+# standardmäßig aktiv, prüft täglich auf GitHub main; Intervall als 30m / 12h / 1d
+# on_update: "restart" = Services automatisch neu starten und Admins per Popup informieren;
+#            "notify"  = nur Popup in der WebApp anzeigen (kein automatischer Restart)
+update:
+  enabled: true
+  interval: "1d"
+  on_update: "restart"
 ```
 
 ## Dokumentation

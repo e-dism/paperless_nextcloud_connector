@@ -46,15 +46,20 @@ command -v uv &>/dev/null || err "uv nicht gefunden. Bitte zuerst deploy-proxmox
 log "Synchronisiere Python-Abhängigkeiten (uv sync --no-dev)..."
 uv sync --no-dev
 
-log "Starte Service $SERVICE neu..."
-systemctl restart "$SERVICE"
-
-# WebApp-Service ebenfalls aktualisieren, falls installiert
-if systemctl list-unit-files "$WEBAPP_SERVICE" 2>/dev/null | grep -q "$WEBAPP_SERVICE"; then
-    log "Starte WebApp-Service $WEBAPP_SERVICE neu..."
-    systemctl restart "$WEBAPP_SERVICE"
+# SKIP_RESTART=1 (z.B. Modus "notify" beim Auto-Update): Services NICHT neu starten
+if [[ "${SKIP_RESTART:-0}" == "1" ]]; then
+    log "SKIP_RESTART=1 gesetzt — Services werden NICHT neu gestartet (Restart manuell oder beim nächsten Boot)."
 else
-    log "WebApp-Service $WEBAPP_SERVICE nicht installiert — übersprungen."
+    log "Starte Service $SERVICE neu..."
+    systemctl restart "$SERVICE"
+
+    # WebApp-Service ebenfalls aktualisieren, falls installiert
+    if systemctl list-unit-files "$WEBAPP_SERVICE" 2>/dev/null | grep -q "$WEBAPP_SERVICE"; then
+        log "Starte WebApp-Service $WEBAPP_SERVICE neu..."
+        systemctl restart "$WEBAPP_SERVICE"
+    else
+        log "WebApp-Service $WEBAPP_SERVICE nicht installiert — übersprungen."
+    fi
 fi
 
 log ""

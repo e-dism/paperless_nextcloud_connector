@@ -94,6 +94,59 @@ class LoggingConfig:
     file: str = ""
 
 
+UPDATE_ACTIONS = ('restart', 'notify')
+UPDATE_ACTION_DEFAULT = 'restart'
+
+
+@dataclass
+class UpdateConfig:
+    """Konfiguration f\u00fcr das automatische Update (GitHub main, LXC-Container).
+
+    Attributes:
+        enabled: Auto-Update aktiv (Standard: True = t\u00e4gliche Pr\u00fcfung).
+        interval: Pr\u00fcfintervall als String mit Einheit: ``30m`` (Minuten),
+            ``12h`` (Stunden) oder ``1d`` (Tage). Standard: ``1d``.
+        on_update: Verhalten nach einem Update: ``restart`` (Services automatisch
+            neu starten und Admins per Popup informieren) oder ``notify`` (nur
+            Popup in der WebApp, kein automatischer Restart). Standard: ``restart``.
+    """
+
+    enabled: bool = True
+    interval: str = "1d"
+    on_update: str = UPDATE_ACTION_DEFAULT
+
+    def __post_init__(self) -> None:
+        if self.on_update not in UPDATE_ACTIONS:
+            self.on_update = UPDATE_ACTION_DEFAULT
+
+    @property
+    def interval_seconds(self) -> int:
+        """Intervall in Sekunden (ung\u00fclltige Angaben fallen auf 1 Tag zur\u00fcck)."""
+        return parse_update_interval(self.interval)
+
+
+def parse_update_interval(value: str) -> int:
+    """Parst ein Intervall wie ``30m``, ``12h`` oder ``1d`` in Sekunden.
+
+    Args:
+        value: Intervall-String mit Einheit (m = Minuten, h = Stunden, d = Tage).
+
+    Returns:
+        Intervall in Sekunden; bei ung\u00fclltiger Angabe 86400 (1 Tag).
+    """
+    import re
+    m = re.match(r'^\s*(\d+)\s*([mhd])\s*$', str(value or '').lower())
+    if not m:
+        return 86400
+    amount = int(m.group(1))
+    unit = m.group(2)
+    if unit == 'm':
+        return amount * 60
+    if unit == 'h':
+        return amount * 3600
+    return amount * 86400
+
+
 @dataclass
 class WebappConfig:
     """Konfiguration f\u00fcr die WebApp (Befehl ``serve``).
@@ -124,6 +177,9 @@ class WebappConfig:
     tls_cert: str = ""
     tls_key: str = ""
     block_private_urls: bool = False
+    update_enabled: bool = True
+    update_interval: str = "1d"
+    update_on_update: str = "restart"
 
 
 @dataclass
@@ -141,6 +197,7 @@ class AppConfig:
     nextcloud: NextcloudConfig
     sync: SyncConfig = field(default_factory=SyncConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    update: UpdateConfig = field(default_factory=UpdateConfig)
 
 
 def _expand_env_vars(value: str) -> str:
@@ -318,11 +375,21 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         if section not in raw_config:
             raise ConfigError(f"Konfiguration fehlt Abschnitt: '{section}'")
 
+    update_sec = raw_config.get('update')
+    update_cfg = UpdateConfig()
+    if isinstance(update_sec, dict):
+        update_cfg = UpdateConfig(
+            enabled=bool(update_sec.get('enabled', True)),
+            interval=str(update_sec.get('interval', '1d') or '1d'),
+            on_update=str(update_sec.get('on_update', UPDATE_ACTION_DEFAULT)),
+        )
+
     return AppConfig(
         paperless=_validate_paperless_config(raw_config['paperless']),
         nextcloud=_validate_nextcloud_config(raw_config['nextcloud']),
         sync=_validate_sync_config(raw_config.get('sync', {})),
         logging=_validate_logging_config(raw_config.get('logging', {})),
+        update=update_cfg,
     )
 
 
@@ -385,6 +452,16 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
     except (ValueError, TypeError):
         sync_poll = 10
 
+    update_sec = raw_config.get('update')
+    update_enabled = True
+    update_interval = '1d'
+    update_on_update = UPDATE_ACTION_DEFAULT
+    if isinstance(update_sec, dict):
+        update_enabled = bool(update_sec.get('enabled', True))
+        update_interval = str(update_sec.get('interval', '1d') or '1d')
+        on_update = str(update_sec.get('on_update', UPDATE_ACTION_DEFAULT))
+        update_on_update = on_update if on_update in UPDATE_ACTIONS else UPDATE_ACTION_DEFAULT
+
     return WebappConfig(
         allowed_ips=[str(ip) for ip in allowed_ips],
         lock_base_urls=bool(data.get('lock_base_urls', False)),
@@ -396,6 +473,9 @@ def load_webapp_config(path: str | Path | None = None) -> WebappConfig:
         tls_cert=str(data.get('tls_cert', '') or ''),
         tls_key=str(data.get('tls_key', '') or ''),
         block_private_urls=bool(data.get('block_private_urls', False)),
+        update_enabled=update_enabled,
+        update_interval=update_interval,
+        update_on_update=update_on_update,
     )
 
 
