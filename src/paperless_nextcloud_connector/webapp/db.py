@@ -340,6 +340,15 @@ class Database:
             row = cur.fetchone()
             return self._decrypt_row(row) if row is not None else None
 
+    def get_connector_by_name(self, name: str) -> dict | None:
+        """Lädt einen Connector anhand seines Namens (Credentials entschlüsselt)."""
+        with self._lock:
+            cur = self._conn.execute(
+                "SELECT * FROM connectors WHERE name = ?", (name,)
+            )
+            row = cur.fetchone()
+            return self._decrypt_row(row) if row is not None else None
+
     def list_connectors(self, user_id: int | None = None) -> list[dict]:
         """Listet Connectoren \u2014 alle (Admin) oder nur die eines Benutzers.
 

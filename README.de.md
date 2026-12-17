@@ -28,7 +28,8 @@ export PAPERLESS_TOKEN="dein-paperless-api-token"
 export NEXTCLOUD_PASSWORD="dein-nextcloud-app-passwort"
 
 # Verbindung testen
-paperless-nextcloud-connector test
+paperless-nextcloud-connector connector add --name mein-connector   # Zugangsdaten landen in connector.db (verschlüsselt)
+paperless-nextcloud-connector test --connector mein-connector        # Verbindungen testen (Connector aus der DB)
 
 # Überwachung starten
 paperless-nextcloud-connector watch

@@ -17,24 +17,19 @@ Vollständiges Beispiel
 
 .. code-block:: yaml
 
-   # Paperless-ngx Verbindung
+   # Paperless-ngx Verbindung — NUR die Serveradresse. Zugangsdaten (API-Token)
+   # liegen pro Connector in der Datenbank (connector.db), nicht hier!
+   # Connector anlegen: paperless-nextcloud-connector connector add --name NAME
    paperless:
-     # Basis-URL deiner Paperless-ngx Instanz
      base_url: "https://paperless.example.com"
-     # API-Token (Paperless-ngx → Profil → API-Authentifizierungstoken)
-     token: "${PAPERLESS_TOKEN}"
      # HTTP-Timeout in Sekunden
      timeout: 30
 
-   # Nextcloud Verbindung
+   # Nextcloud Verbindung — NUR die Serveradresse. Benutzername/App-Passwort
+   # liegen pro Connector in der Datenbank (connector.db), nicht hier!
    nextcloud:
-     # Basis-URL deiner Nextcloud Instanz
      base_url: "https://cloud.example.com"
-     # Dein Nextcloud-Benutzername
-     username: "dein-benutzername"
-     # App-Passwort (Nextcloud → Einstellungen → Sicherheit → App-Passwörter)
-     password: "${NEXTCLOUD_PASSWORD}"
-     # Ordner, der überwacht werden soll (relativ zum WebDAV-Root)
+     # Ordner, der überwacht werden soll (relativ zum WebDAV-Root, Default des Connectors)
      watch_folder: "/Paperless-Uploads"
      # HTTP-Timeout in Sekunden
      timeout: 30
@@ -86,8 +81,8 @@ paperless
      - string (Pflicht)
      - Basis-URL der Paperless-ngx Instanz
    * - ``token``
-     - string (Pflicht)
-     - API-Token für die Authentifizierung
+     - string (veraltet)
+     - entfällt — API-Token liegt pro Connector in der Datenbank (``connector add`` / WebApp)
    * - ``timeout``
      - integer
      - HTTP-Timeout in Sekunden (Standard: 30)
@@ -105,15 +100,13 @@ nextcloud
    * - ``base_url``
      - string (Pflicht)
      - Basis-URL der Nextcloud Instanz
-   * - ``username``
-     - string (Pflicht)
-     - Nextcloud-Benutzername
-   * - ``password``
-     - string (Pflicht)
-     - App-Passwort (nicht Login-Passwort!)
+   * - ``username`` / ``password``
+     - string (veraltet)
+     - entfallen — Nextcloud-Benutzername und App-Passwort liegen pro Connector in der
+       Datenbank (``connector add`` / WebApp), nicht mehr in der config.yaml
    * - ``watch_folder``
-     - string (Pflicht)
-     - Zu überwachender Ordner (relativ zum WebDAV-Root)
+     - string (optional)
+     - Default-Ordner (relativ zum WebDAV-Root); pro Connector in der Datenbank änderbar
    * - ``timeout``
      - integer
      - HTTP-Timeout in Sekunden (Standard: 30)
@@ -186,28 +179,25 @@ und wird nur von ``serve`` ausgewertet — ``watch``/``sync``/``test`` ignoriere
 Umgebungsvariablen
 ==================
 
-Sensible Daten (Tokens, Passwörter) sollten nicht direkt in der
-Konfigurationsdatei stehen, sondern über Umgebungsvariablen gesetzt werden:
+Zugangsdaten in der Datenbank
+==============================
 
-.. code-block:: bash
+API-Token, Nextcloud-Benutzername und App-Passwort werden **nicht mehr** in der
+config.yaml gepflegt, sondern pro Connector in der SQLite-Datenbank
+(``connector.db``, Credentials verschlüsselt at rest). Die config.yaml enthält
+nur noch Serveradressen (``base_url``) und globale Einstellungen (sync, logging,
+webapp).
 
-   export PAPERLESS_TOKEN="dein-paperless-api-token"
-   export NEXTCLOUD_PASSWORD="dein-nextcloud-app-passwort"
+Connector anlegen — per CLI (funktioniert auch ohne WebApp)::
 
-In der Konfiguration verwendest du dann:
+   paperless-nextcloud-connector connector add --name mein-connector \
+       --paperless-token "$PAPERLESS_TOKEN" --nextcloud-username dein-benutzername \
+       --nextcloud-password "$NEXTCLOUD_PASSWORD" --watch-folder /Paperless-Uploads
 
-.. code-block:: yaml
-
-   paperless:
-     base_url: "https://paperless.example.com"
-     token: "${PAPERLESS_TOKEN}"
-
-   nextcloud:
-     base_url: "https://cloud.example.com"
-     username: "dein-benutzername"
-     password: "${NEXTCLOUD_PASSWORD}"
+oder komfortabel in der WebApp (``serve``). Ausführen dann mit
+``sync --connector mein-connector`` bzw. ``watch --connector mein-connector``.
 
 .. note::
 
-   Die Syntax ``${VARIABLE}`` wird unterstützt. Wenn eine Variable nicht
-   gesetzt ist, wird ein Fehler ausgegeben.
+   Die Syntax ``${VARIABLE}`` wird in der config.yaml weiterhin für ``base_url``
+   unterstützt. Wenn eine Variable nicht gesetzt ist, wird ein Fehler ausgegeben.
