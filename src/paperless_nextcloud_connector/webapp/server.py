@@ -1012,6 +1012,7 @@ class WebApp:
             ('POST', r'^/users/(\d+)/delete$', self.route_user_delete, True),
             ('GET', r'^/logs$', self.route_logs, True),
             ('POST', r'^/update-notice/dismiss$', self.route_update_notice_dismiss, True),
+            ('POST', r'^/config/check-update$', self.route_config_check_update, True),
         ]
 
         for r_method, pattern, func, needs_auth in routes:
@@ -1971,6 +1972,35 @@ class WebApp:
         self._update_running = True
         threading.Thread(target=self._auto_update, daemon=True, name='auto-update').start()
 
+    def _check_remote(self) -> tuple[str, str]:
+        """Prüft per git fetch, ob origin/branch einen neueren Commit als lokal hat.
+
+        Returns:
+            Tuple (lokaler HEAD, remote HEAD).
+
+        Raises:
+            FileNotFoundError: Wenn kein Git-Repository gefunden wird.
+            Exception: Bei git-Fehlern (fetch/rev-parse).
+        """
+        app_dir = Path(os.environ.get('PNC_APP_DIR') or '/opt/paperless-nextcloud-connector')
+        if not (app_dir / '.git').is_dir():
+            # Fallback: Repo-Root relativ zum installierten Paket (Entwicklung)
+            app_dir = Path(__file__).resolve().parents[3]
+        if not (app_dir / '.git').is_dir():
+            raise FileNotFoundError('kein Git-Repository gefunden')
+        branch = os.environ.get('PNC_UPDATE_BRANCH') or 'main'
+        env = dict(os.environ)
+        env['PATH'] = os.path.expanduser('~/.local/bin') + os.pathsep + env.get('PATH', '')
+        env['APP_DIR'] = str(app_dir)
+        logger.info("Update-Check: prüfe %s auf neue Version (Branch %s)...", app_dir, branch)
+        subprocess.run(['git', '-C', str(app_dir), 'fetch', 'origin', branch],
+                       check=True, capture_output=True, text=True, env=env, timeout=120)
+        local = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', 'HEAD'],
+                               check=True, capture_output=True, text=True, env=env).stdout.strip()
+        remote = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', f'origin/{branch}'],
+                                check=True, capture_output=True, text=True, env=env).stdout.strip()
+        return local, remote
+
     def _auto_update(self) -> None:
         """Hintergrund-Thread: prüft GitHub main und führt bei neuer Version deploy/update aus."""
         try:
@@ -1985,13 +2015,7 @@ class WebApp:
             env = dict(os.environ)
             env['PATH'] = os.path.expanduser('~/.local/bin') + os.pathsep + env.get('PATH', '')
             env['APP_DIR'] = str(app_dir)
-            logger.info("Auto-Update: prüfe %s auf neue Version (Branch %s)...", app_dir, branch)
-            subprocess.run(['git', '-C', str(app_dir), 'fetch', 'origin', branch],
-                           check=True, capture_output=True, text=True, env=env, timeout=120)
-            local = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', 'HEAD'],
-                                   check=True, capture_output=True, text=True, env=env).stdout.strip()
-            remote = subprocess.run(['git', '-C', str(app_dir), 'rev-parse', f'origin/{branch}'],
-                                    check=True, capture_output=True, text=True, env=env).stdout.strip()
+            local, remote = self._check_remote()
             if local == remote:
                 logger.info("Auto-Update: bereits aktuell (%s).", local[:8])
                 return
@@ -2280,6 +2304,27 @@ class WebApp:
                    f'<input type="text" id="{fid}" name="{esc(name)}" value="{esc(value)}">')
         return f'<div class="card"><h2>{esc(title)}</h2>{row}</div>'
 
+    def route_config_check_update(self, handler, user, token, query, form) -> None:
+        """Manueller Update-Check (nur Admins, CSRF): prüft GitHub auf neuere Version."""
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
+            return
+        try:
+            local, remote = self._check_remote()
+        except FileNotFoundError:
+            self.redirect(handler, '/config?notice=' + tr('upd.no_repo'))
+            return
+        except Exception as e:
+            logger.warning("Manueller Update-Check fehlgeschlagen: %s", e)
+            self.redirect(handler, '/config?error=' + tr('upd.error', msg=str(e)[:300]))
+            return
+        if local == remote:
+            self.redirect(handler, '/config?notice=' + tr('upd.up_to_date', commit=local[:12]))
+        else:
+            self.redirect(handler, '/config?notice=' + tr('upd.new_version', local=local[:12], remote=remote[:12]))
+
     def route_config_get(self, handler, user, token, query, form) -> None:
         """Zeigt die systemweite config.yaml als strukturiertes Formular an (nur Admins)."""
         if not self._require_admin(handler, user):
@@ -2305,6 +2350,10 @@ class WebApp:
 <div class="card">
 <h1>{tr('nav.config')} (config.yaml)</h1>
 <p class="muted">{tr('config.intro')}<code>watch</code>/<code>sync</code>/<code>test</code>{tr("config.intro_suffix")}{status_note}</p>
+<form method="post" action="/config/check-update" style="display:inline">
+<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
+<button type="submit" class="secondary">{tr('upd.check_btn')}</button>
+</form>
 </div>
 <form method="post" action="/config">
 <input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">

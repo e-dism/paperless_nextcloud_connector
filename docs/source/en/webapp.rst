@@ -161,3 +161,5 @@ Security
   and ideally place it behind a reverse proxy with TLS
 - The SQLite database (``connector.db``) contains the credentials and is
   not committed to Git (see ``.gitignore``)
+
+At the top of the "Configuration" tab there is a **"Check for updates"** button: it compares the local checkout via `git fetch` with `origin/main` and reports whether a new version is available (or already up to date).

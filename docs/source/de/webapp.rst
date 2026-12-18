@@ -165,3 +165,5 @@ Sicherheit
   konfigurieren und idealerweise hinter einen Reverse Proxy mit TLS legen
 - Die SQLite-Datenbank (``connector.db``) enthält die Zugangsdaten und wird
   nicht in Git committed (siehe ``.gitignore``)
+
+Rechts oben im Tab „Konfiguration“ gibt es den Button **„Auf Updates prüfen“**: Er vergleicht den lokalen Stand per `git fetch` mit `origin/main` und meldet, ob eine neue Version vorliegt (oder bereits aktuell).

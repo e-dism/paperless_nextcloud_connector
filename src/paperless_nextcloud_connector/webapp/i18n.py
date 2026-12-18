@@ -267,6 +267,13 @@ STRINGS: dict[str, dict[str, str]] = {
     'js.testing': {'en': 'Testing connections ...', 'de': 'Teste Verbindungen ...'},
     'js.test_failed': {'en': 'Connection test failed (server unreachable).', 'de': 'Verbindungstest fehlgeschlagen (Server nicht erreichbar).'},
     'js.watch_folder': {'en': 'Watch folder', 'de': 'Watch-Ordner'},
+    # --- Update-Check ---
+    'upd.check_btn': {'en': 'Check for updates', 'de': 'Auf Updates prüfen'},
+    'upd.checking': {'en': 'Checking GitHub for a newer version ...', 'de': 'Prüfe GitHub auf neuere Version ...'},
+    'upd.up_to_date': {'en': 'Already up to date (commit {commit}).', 'de': 'Bereits aktuell (Commit {commit}).'},
+    'upd.new_version': {'en': 'New version available on GitHub: {local} → {remote}. The auto-update will pick it up (or run deploy/update manually).', 'de': 'Neue Version auf GitHub verfügbar: {local} → {remote}. Das Auto-Update übernimmt sie (oder manuell deploy/update ausführen).'},
+    'upd.no_repo': {'en': 'No git repository found — update check not possible (not running from a git checkout?).', 'de': 'Kein Git-Repository gefunden — Update-Prüfung nicht möglich (kein Git-Checkout?).'},
+    'upd.error': {'en': 'Update check failed: {msg}', 'de': 'Update-Prüfung fehlgeschlagen: {msg}'},
 }
 
 
