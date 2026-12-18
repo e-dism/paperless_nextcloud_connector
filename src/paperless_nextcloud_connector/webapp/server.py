@@ -1282,6 +1282,9 @@ class WebApp:
         data['paperless_tags'] = parse_tags(form.get('paperless_tags', ''))
         data['verify_ssl'] = 'nextcloud_verify_ssl' in form
         data['auto_sync'] = 'auto_sync' in form
+        # Systemweite URL-Sperre VOR der Pflichtfeld-Prüfung anwenden: bei gesperrten
+        # URLs sind die Felder im Formular "disabled" und fehlen daher im POST.
+        data = self.apply_locked_urls(data)
         for key in required:
             if not data[key]:
                 errors.append(f"{tr('err.required_prefix')}{key}")
@@ -1315,10 +1318,7 @@ class WebApp:
         else:
             owner_id = user['id']
         data, errors = self._connector_form_data(form)
-        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
-        data = self.apply_locked_urls(data)
-        # Systemweite URL-Sperre serverseitig erzwingen (Formularwerte ignorieren)
-        data = self.apply_locked_urls(data)
+        # (URL-Sperre wird bereits in _connector_form_data vor der Pflichtfeld-Prüfung angewendet)
         if not errors:
             # Serverseitige Live-Prüfung: Ordner muss in Nextcloud existieren
             fstatus, fmessage = self.check_folder_exists(
