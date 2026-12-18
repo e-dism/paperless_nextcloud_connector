@@ -2,23 +2,23 @@
 # ==========================================
 
 # Paperless-ngx Verbindung
+# NUR die Serveradresse — Zugangsdaten (API-Token) liegen pro Connector in der
+# Datenbank (connector.db), nicht in dieser Datei!
+# Connector anlegen:  paperless-nextcloud-connector connector add --name NAME
+# oder komfortabel in der WebApp (serve).
 paperless:
   # Basis-URL deiner Paperless-ngx Instanz
   base_url: "https://paperless.example.com"
-  # API-Token (Paperless-ngx → Profil → API-Authentifizierungstoken)
-  token: "${PAPERLESS_TOKEN}"
   # HTTP-Timeout in Sekunden
   timeout: 30
 
 # Nextcloud Verbindung
+# NUR die Serveradresse — Benutzername und App-Passwort liegen pro Connector in
+# der Datenbank (connector.db), nicht in dieser Datei!
 nextcloud:
   # Basis-URL deiner Nextcloud Instanz
   base_url: "https://cloud.example.com"
-  # Dein Nextcloud-Benutzername
-  username: "dein-benutzername"
-  # App-Passwort (Nextcloud → Einstellungen → Sicherheit → App-Passwörter)
-  password: "${NEXTCLOUD_PASSWORD}"
-  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root)
+  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root, Default des Connectors)
   watch_folder: "/Paperless-Uploads"
   # HTTP-Timeout in Sekunden
   timeout: 30

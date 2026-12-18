@@ -30,12 +30,13 @@ class PaperlessConfig:
 
     Attributes:
         base_url: Basis-URL der Paperless-ngx Instanz (z.B. ``https://paperless.example.com``).
-        token: API-Token für die Authentifizierung bei Paperless-ngx.
+        token: API-Token für die Authentifizierung bei Paperless-ngx. Leer = kein globales Token
+            (Zugangsdaten liegen dann pro Connector in der Datenbank, siehe CLI ``connector add``).
         timeout: HTTP-Timeout in Sekunden (Standard: 30).
     """
 
     base_url: str
-    token: str
+    token: str = ""
     timeout: int = 30
 
 
@@ -45,8 +46,10 @@ class NextcloudConfig:
 
     Attributes:
         base_url: Basis-URL der Nextcloud Instanz (z.B. ``https://cloud.example.com``).
-        username: Benutzername für die WebDAV-Anmeldung.
+        username: Benutzername für die WebDAV-Anmeldung. Leer = keine globalen Zugangsdaten
+            (dann pro Connector in der Datenbank, siehe CLI ``connector add``).
         password: App-Passwort (zu erstellen unter Nextcloud → Einstellungen → Sicherheit).
+            Leer = kein globales Passwort (dann pro Connector in der Datenbank).
         watch_folder: Zu überwachender Ordner in Nextcloud (relativ zum WebDAV-Root).
         timeout: HTTP-Timeout in Sekunden (Standard: 30).
         verify_ssl: SSL-Zertifikat prüfen (Standard: True). Bei selbstsignierten
@@ -54,9 +57,9 @@ class NextcloudConfig:
     """
 
     base_url: str
-    username: str
-    password: str
-    watch_folder: str
+    username: str = ""
+    password: str = ""
+    watch_folder: str = "/"
     timeout: int = 30
     verify_ssl: bool = True
 
@@ -247,14 +250,12 @@ def _validate_paperless_config(data: dict[str, Any]) -> PaperlessConfig:
     Raises:
         ConfigError: Bei fehlenden oder ungültigen Werten.
     """
-    required = ['base_url', 'token']
-    for key in required:
-        if key not in data:
-            raise ConfigError(f"Paperless-Konfiguration fehlt Pflichtfeld: '{key}'")
+    if 'base_url' not in data:
+        raise ConfigError("Paperless-Konfiguration fehlt Pflichtfeld: 'base_url'")
 
     return PaperlessConfig(
         base_url=_expand_env_vars(data['base_url'].rstrip('/')),
-        token=_expand_env_vars(data['token']),
+        token=_expand_env_vars(str(data.get('token', ''))),
         timeout=int(data.get('timeout', 30)),
     )
 
@@ -271,20 +272,18 @@ def _validate_nextcloud_config(data: dict[str, Any]) -> NextcloudConfig:
     Raises:
         ConfigError: Bei fehlenden oder ungültigen Werten.
     """
-    required = ['base_url', 'username', 'password', 'watch_folder']
-    for key in required:
-        if key not in data:
-            raise ConfigError(f"Nextcloud-Konfiguration fehlt Pflichtfeld: '{key}'")
+    if 'base_url' not in data:
+        raise ConfigError("Nextcloud-Konfiguration fehlt Pflichtfeld: 'base_url'")
 
     # Stelle sicher, dass watch_folder mit / beginnt
-    watch_folder = data['watch_folder']
+    watch_folder = str(data.get('watch_folder', '/'))
     if not watch_folder.startswith('/'):
         watch_folder = '/' + watch_folder
 
     return NextcloudConfig(
         base_url=_expand_env_vars(data['base_url'].rstrip('/')),
-        username=_expand_env_vars(data['username']),
-        password=_expand_env_vars(data['password']),
+        username=_expand_env_vars(str(data.get('username', ''))),
+        password=_expand_env_vars(str(data.get('password', ''))),
         watch_folder=watch_folder,
         timeout=int(data.get('timeout', 30)),
         verify_ssl=bool(data.get('verify_ssl', True)),
@@ -490,23 +489,23 @@ def create_example_config(path: str | Path = "config.example.yaml") -> None:
 # ==========================================
 
 # Paperless-ngx Verbindung
+# NUR die Serveradresse — Zugangsdaten (API-Token) liegen pro Connector in der
+# Datenbank (connector.db), nicht in dieser Datei!
+# Connector anlegen:  paperless-nextcloud-connector connector add --name NAME
+# oder komfortabel in der WebApp (serve).
 paperless:
   # Basis-URL deiner Paperless-ngx Instanz
   base_url: "https://paperless.example.com"
-  # API-Token (Paperless-ngx → Profil → API-Authentifizierungstoken)
-  token: "${PAPERLESS_TOKEN}"
   # HTTP-Timeout in Sekunden
   timeout: 30
 
 # Nextcloud Verbindung
+# NUR die Serveradresse — Benutzername und App-Passwort liegen pro Connector in
+# der Datenbank (connector.db), nicht in dieser Datei!
 nextcloud:
   # Basis-URL deiner Nextcloud Instanz
   base_url: "https://cloud.example.com"
-  # Dein Nextcloud-Benutzername
-  username: "dein-benutzername"
-  # App-Passwort (Nextcloud → Einstellungen → Sicherheit → App-Passwörter)
-  password: "${NEXTCLOUD_PASSWORD}"
-  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root)
+  # Ordner, der überwacht werden soll (relativ zum WebDAV-Root, Default des Connectors)
   watch_folder: "/Paperless-Uploads"
   # HTTP-Timeout in Sekunden
   timeout: 30

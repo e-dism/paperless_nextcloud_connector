@@ -394,15 +394,14 @@ def connector_form_js() -> str:
 # Struktur-Schema für den Konfigurations-Tab: (Sektion, Titel, Felder).
 # Feld: (Key, Label, Typ, Default/Hinweis). Typen: text, password, number, checkbox, select, list
 CONFIG_SCHEMA = [
+    # Hinweis: Zugangsdaten (API-Token, Nextcloud-Benutzer/-Passwort) werden NICHT mehr
+    # global in der config.yaml gepflegt, sondern pro Connector in der Datenbank.
     ('paperless', 'Paperless-ngx', [
         ('base_url', 'Basis-URL', 'text', 'https://paperless.example.com'),
-        ('token', 'API-Token', 'password', '${PAPERLESS_TOKEN}'),
         ('timeout', 'HTTP-Timeout (Sekunden)', 'number', '30'),
     ]),
     ('nextcloud', 'Nextcloud', [
         ('base_url', 'Basis-URL', 'text', 'https://cloud.example.com'),
-        ('username', 'Benutzername', 'text', 'dein-benutzername'),
-        ('password', 'App-Passwort', 'password', '${NEXTCLOUD_PASSWORD}'),
         ('watch_folder', 'Watch-Ordner (relativ zum WebDAV-Root)', 'text', '/Paperless-Uploads'),
         ('timeout', 'HTTP-Timeout (Sekunden)', 'number', '30'),
         ('verify_ssl', 'SSL-Zertifikat pr\u00fcfen (false bei selbstsigniert)', 'checkbox', True),

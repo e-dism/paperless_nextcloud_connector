@@ -7,12 +7,19 @@ Bietet Befehle zum:
 - Testen der Verbindungen (``test``)
 - Starten der WebApp für Konfiguration & Administration (``serve``)
 - Erstellen einer Beispiel-Konfiguration (``init-config``)
+- Verwalten von Connectoren in der Datenbank (``connector add/list/remove``) —
+  funktioniert auch ohne WebApp
 
 Example:
-    paperless-nextcloud-connector watch --config config.yaml
-    paperless-nextcloud-connector sync --config config.yaml
-    paperless-nextcloud-connector test --config config.yaml
+    paperless-nextcloud-connector connector add --name mein-connector
+    paperless-nextcloud-connector watch --connector mein-connector
+    paperless-nextcloud-connector sync --connector mein-connector
+    paperless-nextcloud-connector test --connector mein-connector
     paperless-nextcloud-connector serve --port 8080
+
+Zugangsdaten (API-Token, Nextcloud-Benutzer/-Passwort) liegen nicht mehr in der
+config.yaml, sondern pro Connector in der Datenbank (connector.db). Die config.yaml
+enthält nur noch die Serveradressen (base_url) und globale Einstellungen.
 """
 
 from __future__ import annotations
@@ -68,7 +75,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         Exit-Code (0 = Erfolg, 1 = Fehler).
     """
     try:
-        config = load_config(args.config)
+        config = _load_app_config(args)
     except ConfigError as e:
         print(f"Konfigurationsfehler: {e}", file=sys.stderr)
         return 1
@@ -101,7 +108,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
         Exit-Code (0 = Erfolg, 1 = Fehler).
     """
     try:
-        config = load_config(args.config)
+        config = _load_app_config(args)
     except ConfigError as e:
         print(f"Konfigurationsfehler: {e}", file=sys.stderr)
         return 1
@@ -145,7 +152,7 @@ def cmd_test(args: argparse.Namespace) -> int:
         Exit-Code (0 = Erfolg, 1 = Fehler).
     """
     try:
-        config = load_config(args.config)
+        config = _load_app_config(args)
     except ConfigError as e:
         print(f"Konfigurationsfehler: {e}", file=sys.stderr)
         return 1
@@ -169,6 +176,178 @@ def cmd_test(args: argparse.Namespace) -> int:
         return 1
     finally:
         sync.close()
+
+
+def _open_db(db_path: str):
+    """Öffnet die Connector-Datenbank (legt Datei + Schema an, falls sie fehlt)."""
+    from .webapp.db import Database
+    return Database(db_path)
+
+
+def _ensure_cli_user(db) -> int:
+    """Ermittelt die user_id für CLI-Connectoren (legt bei Bedarf einen 'cli'-Admin an)."""
+    import secrets
+    from .webapp.auth import hash_password
+    if not db.has_users():
+        return db.create_user('cli', hash_password(secrets.token_urlsafe(24)), role='admin')
+    return int(db.list_users()[0]['id'])
+
+
+def _load_app_config(args: argparse.Namespace) -> AppConfig:
+    """Baut die AppConfig: globale Einstellungen aus config.yaml + Credentials aus dem Connector (DB).
+
+    Ohne ``--connector`` werden globale Zugangsdaten aus der config.yaml verwendet
+    (Legacy); fehlen diese, weist die Fehlermeldung auf ``connector add`` hin.
+    """
+    from .config import NextcloudConfig, PaperlessConfig, SyncConfig, WebappConfig, load_webapp_config
+    from .webapp.db import connector_tags
+
+    config = load_config(args.config)
+    connector_name = getattr(args, 'connector', None)
+    if not connector_name:
+        if not (config.paperless.token and config.nextcloud.username and config.nextcloud.password):
+            raise ConfigError(
+                "Die config.yaml enthält nur noch Serveradressen, keine Zugangsdaten mehr.\n"
+                "Bitte lege einen Connector an:  paperless-nextcloud-connector connector add --name NAME\n"
+                "und führe den Befehl mit --connector NAME aus (z.B. sync --connector NAME)."
+            )
+        return config
+
+    db = _open_db(args.db)
+    try:
+        conn = db.get_connector_by_name(connector_name)
+        if conn is None and connector_name.isdigit():
+            conn = db.get_connector(int(connector_name))
+    finally:
+        db.close()
+    if conn is None:
+        raise ConfigError(
+            f"Connector '{connector_name}' nicht in Datenbank '{args.db}' gefunden. "
+            f"Anlegen mit: connector add --name {connector_name}"
+        )
+
+    # URL-Sperre (webapp.lock_base_urls) respektieren wie die WebApp
+    p_url, n_url = conn['paperless_base_url'], conn['nextcloud_base_url']
+    try:
+        wc = load_webapp_config(args.config)
+    except ConfigError:
+        wc = WebappConfig()
+    if wc.lock_base_urls:
+        if wc.paperless_base_url:
+            p_url = wc.paperless_base_url
+        if wc.nextcloud_base_url:
+            n_url = wc.nextcloud_base_url
+
+    sync = config.sync
+    return AppConfig(
+        paperless=PaperlessConfig(base_url=p_url, token=conn['paperless_token'],
+                                  timeout=config.paperless.timeout),
+        nextcloud=NextcloudConfig(
+            base_url=n_url, username=conn['nextcloud_username'], password=conn['nextcloud_password'],
+            watch_folder=conn['watch_folder'], timeout=config.nextcloud.timeout,
+            verify_ssl=bool(conn.get('verify_ssl', 1)),
+        ),
+        sync=SyncConfig(
+            poll_interval=sync.poll_interval,
+            move_to_trash_after_upload=sync.move_to_trash_after_upload,
+            allowed_extensions=sync.allowed_extensions,
+            create_tags=sync.create_tags,
+            upload_tags=connector_tags(conn) or sync.upload_tags,
+        ),
+        logging=config.logging,
+    )
+
+
+def cmd_connector_add(args: argparse.Namespace) -> int:
+    """Legt einen Connector in der Datenbank an (auch ohne laufende WebApp)."""
+    import getpass
+
+    p_url = args.paperless_url
+    n_url = args.nextcloud_url
+    cfg_path = args.config
+    if cfg_path is None and Path('config.yaml').exists():
+        cfg_path = 'config.yaml'
+    if (not p_url or not n_url) and cfg_path is not None:
+        try:
+            cfg = load_config(cfg_path)
+            p_url = p_url or cfg.paperless.base_url
+            n_url = n_url or cfg.nextcloud.base_url
+        except ConfigError:
+            pass
+    if not p_url or not n_url:
+        print("Fehler: --paperless-url und --nextcloud-url sind erforderlich "
+              "(oder als base_url in der config.yaml hinterlegt).", file=sys.stderr)
+        return 1
+
+    token = args.paperless_token or getpass.getpass("Paperless API-Token: ")
+    n_user = args.nextcloud_username or input("Nextcloud Benutzername: ")
+    n_pass = args.nextcloud_password or getpass.getpass("Nextcloud App-Passwort: ")
+    if not token or not n_user or not n_pass:
+        print("Fehler: API-Token, Benutzername und App-Passwort dürfen nicht leer sein.", file=sys.stderr)
+        return 1
+
+    tags = [t.strip() for t in (args.tags or '').split(',') if t.strip()]
+    db = _open_db(args.db)
+    try:
+        if db.get_connector_by_name(args.name) is not None:
+            print(f"Fehler: Connector '{args.name}' existiert bereits in {args.db}.", file=sys.stderr)
+            return 1
+        uid = _ensure_cli_user(db)
+        cid = db.create_connector(
+            user_id=uid, name=args.name,
+            paperless_base_url=p_url.rstrip('/'), paperless_token=token,
+            nextcloud_base_url=n_url.rstrip('/'), nextcloud_username=n_user,
+            nextcloud_password=n_pass,
+            watch_folder=args.watch_folder, paperless_tags=tags,
+            verify_ssl=not args.no_verify_ssl, auto_sync=not args.no_auto_sync,
+        )
+    finally:
+        db.close()
+    print(f"Connector '{args.name}' (ID {cid}) angelegt in {args.db}.")
+    print(f"  Paperless: {p_url}   Nextcloud: {n_url}   Ordner: {args.watch_folder}")
+    print(f"Ausführen mit: sync --connector {args.name}   (watch --connector {args.name})")
+    return 0
+
+
+def cmd_connector_list(args: argparse.Namespace) -> int:
+    """Listet alle Connectoren aus der Datenbank (ohne Credentials)."""
+    from .webapp.db import connector_tags
+
+    db = _open_db(args.db)
+    try:
+        rows = db.list_connectors()
+    finally:
+        db.close()
+    if not rows:
+        print(f"Keine Connectoren in {args.db}. Anlegen mit: connector add --name NAME")
+        return 0
+    print(f"Connectoren in {args.db}:\n")
+    print(f"{'ID':>3}  {'Name':<20} {'Paperless-URL':<32} {'Nextcloud-URL':<32} {'Ordner':<20} Tags")
+    for c in rows:
+        tags = ','.join(connector_tags(c)) or '-'
+        print(f"{c['id']:>3}  {c['name']:<20} {c['paperless_base_url']:<32} "
+              f"{c['nextcloud_base_url']:<32} {c['watch_folder']:<20} {tags}")
+    return 0
+
+
+def cmd_connector_remove(args: argparse.Namespace) -> int:
+    """Entfernt einen Connector aus der Datenbank."""
+    db = _open_db(args.db)
+    try:
+        conn = db.get_connector_by_name(args.name)
+        if conn is None:
+            print(f"Fehler: Connector '{args.name}' nicht in {args.db} gefunden.", file=sys.stderr)
+            return 1
+        if not args.yes:
+            answer = input(f"Connector '{args.name}' (ID {conn['id']}) wirklich löschen? [j/N] ")
+            if answer.strip().lower() not in ('j', 'ja', 'y', 'yes'):
+                print("Abgebrochen.")
+                return 0
+        db.delete_connector(conn['id'])
+    finally:
+        db.close()
+    print(f"Connector '{args.name}' gelöscht.")
+    return 0
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -312,6 +491,18 @@ def create_parser() -> argparse.ArgumentParser:
             default=None,
             help='Pfad zur Konfigurationsdatei (Standard: config.yaml im aktuellen Verzeichnis)',
         )
+        p.add_argument(
+            '--connector',
+            default=None,
+            help='Name (oder ID) eines Connectors aus der Datenbank (--db). '
+                 'Zugangsdaten und Ordner kommen dann aus dem Connector. '
+                 'Ohne Angabe: globale Zugangsdaten aus der config.yaml (Legacy)',
+        )
+        p.add_argument(
+            '--db',
+            default='connector.db',
+            help='Pfad zur Connector-Datenbank (Standard: connector.db)',
+        )
 
     # watch Befehl
     watch_parser = subparsers.add_parser(
@@ -387,6 +578,51 @@ def create_parser() -> argparse.ArgumentParser:
              'config.yaml verwendet (Default: HTTP)',
     )
     serve_parser.set_defaults(func=cmd_serve)
+
+    # connector Befehl (add/list/remove) — funktioniert auch ohne WebApp
+    conn_parser = subparsers.add_parser(
+        'connector',
+        help='Connectoren in der Datenbank verwalten (auch ohne WebApp möglich)',
+    )
+    conn_sub = conn_parser.add_subparsers(dest='connector_cmd', required=True)
+
+    conn_add = conn_sub.add_parser('add', help='Legt einen Connector in der Datenbank an')
+    conn_add.add_argument('--db', default='connector.db',
+                          help='Pfad zur Connector-Datenbank (Standard: connector.db)')
+    conn_add.add_argument('-c', '--config', default=None,
+                          help='config.yaml für URL-Defaults (base_url) und lock_base_urls')
+    conn_add.add_argument('--name', required=True, help='Name des Connectors (eindeutig)')
+    conn_add.add_argument('--paperless-url', default=None,
+                          help='Paperless-Basis-URL (Default: paperless.base_url aus config.yaml)')
+    conn_add.add_argument('--paperless-token', default=None,
+                          help='Paperless API-Token (ohne Angabe: interaktive Abfrage)')
+    conn_add.add_argument('--nextcloud-url', default=None,
+                          help='Nextcloud-Basis-URL (Default: nextcloud.base_url aus config.yaml)')
+    conn_add.add_argument('--nextcloud-username', default=None,
+                          help='Nextcloud Benutzername (ohne Angabe: interaktive Abfrage)')
+    conn_add.add_argument('--nextcloud-password', default=None,
+                          help='Nextcloud App-Passwort (ohne Angabe: interaktive Abfrage, verdeckt)')
+    conn_add.add_argument('--watch-folder', default='/',
+                          help='Zu überwachender Ordner (relativ zum WebDAV-Root, Standard: /)')
+    conn_add.add_argument('--tags', default='',
+                          help='Paperless-Tags für Uploads, kommagetrennt (z.B. Nextcloud-Sync,Rechnung)')
+    conn_add.add_argument('--no-verify-ssl', action='store_true',
+                          help='SSL-Zertifikat nicht prüfen (nur im vertrauenswürdigen eigenen Netzwerk!)')
+    conn_add.add_argument('--no-auto-sync', action='store_true',
+                          help='Connector nicht automatisch synchronisieren (nur manuell)')
+    conn_add.set_defaults(func=cmd_connector_add)
+
+    conn_list = conn_sub.add_parser('list', help='Listet alle Connectoren (ohne Credentials)')
+    conn_list.add_argument('--db', default='connector.db',
+                           help='Pfad zur Connector-Datenbank (Standard: connector.db)')
+    conn_list.set_defaults(func=cmd_connector_list)
+
+    conn_remove = conn_sub.add_parser('remove', help='Entfernt einen Connector aus der Datenbank')
+    conn_remove.add_argument('--db', default='connector.db',
+                             help='Pfad zur Connector-Datenbank (Standard: connector.db)')
+    conn_remove.add_argument('--name', required=True, help='Name des zu löschenden Connectors')
+    conn_remove.add_argument('--yes', action='store_true', help='Nicht nachfragen')
+    conn_remove.set_defaults(func=cmd_connector_remove)
 
     # init-config Befehl
     init_parser = subparsers.add_parser(
