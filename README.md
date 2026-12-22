@@ -125,3 +125,9 @@ cd docs && make html
 ## License
 
 MIT
+
+## Versioning
+
+- SemVer (`MAJOR.MINOR.PATCH`), **single source of truth**: `__version__` in `src/paperless_nextcloud_connector/__init__.py`
+- `pyproject.toml` and the CLI (`--version`) derive from it; CI asserts consistency
+- Releases as git tag `vX.Y.Z` on GitHub — the web app auto-update tracks the `main` branch
