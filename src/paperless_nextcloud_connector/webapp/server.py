@@ -1286,7 +1286,7 @@ class WebApp:
             f'<p class="muted">{tr("dash.empty")}'
             f'<a href="/connectors/new">{tr("dash.empty_link")}</a>.</p>'
         )
-        content = f'<div class="card"><h1>{tr("dash.title")}</h1>{table}</div>'
+        content = f'<div class="card"><h1>{tr("dash.title")}</h1><div class="table-wrap">{table}</div></div>'
         self.send_html(handler, 200, self.page(f'{tr("nav.dashboard")}', content, user, notice=notice))
 
     def _connector_form_data(self, form: dict) -> tuple[dict, list[str]]:
@@ -1618,7 +1618,7 @@ class WebApp:
             )
         content = (f'<div class="card"><h1>{tr("nav.users")}</h1>'
                    f'<p><a class="btn small" href="/users/new">{tr("users.new_btn")}</a></p>'
-                   f'<table><tr><th>{tr("ui.username")}</th><th>{tr("users.role_label")}</th><th>{tr("col.created")}</th><th>{tr("col.actions")}</th></tr>'
+                   f'<div class="table-wrap"><table><tr><th>{tr("ui.username")}</th><th>{tr("users.role_label")}</th><th>{tr("col.created")}</th><th>{tr("col.actions")}</th></tr>'
                    + ''.join(rows) + '</table></div>')
         self.send_html(handler, 200, self.page(f'{tr("nav.users")}', content, user, notice=notice))
 
@@ -2219,10 +2219,10 @@ class WebApp:
             )
         owner_col = f'<th>{tr("nav.users")}</th>' if is_admin else ''
         table = (
-            f'<table><tr><th>ID</th><th>{tr("col.started")}</th><th>Connector</th>' + owner_col +
+            f'<div class="table-wrap"><table><tr><th>ID</th><th>{tr("col.started")}</th><th>Connector</th>' + owner_col +
             f'<th>{tr("col.status")}</th><th>{tr("col.trigger")}</th><th>{tr("col.processed")}</th><th>{tr("col.uploaded")}</th><th>{tr("col.trash")}</th>'
             f'<th>{tr("col.skipped")}</th><th>{tr("col.failed")}</th><th>{tr("ui.error")}</th></tr>'
-            + ''.join(rows) + '</table>'
+            + ''.join(rows) + '</table></div>'
             if rows else
             f'<p class="muted">{tr("syncs.empty")}</p>'
         )
