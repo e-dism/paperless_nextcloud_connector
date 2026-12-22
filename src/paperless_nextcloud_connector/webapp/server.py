@@ -94,7 +94,7 @@ main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
         margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
 /* card-fit: Karte umschließt die Tabelle exakt (Überstand links == rechts durch gleiches padding) */
 .card-fit { width: fit-content; max-width: 100%; }
-.table-wrap { overflow-x: auto; max-width: 100%; }
+.table-wrap { overflow-x: auto; max-width: 100%; min-width: 0; }
 .table-wrap table { width: max-content; min-width: 100%; }
 h1 { font-size: 1.4rem; margin-top: 0; }
 h2 { font-size: 1.1rem; }
@@ -2259,7 +2259,7 @@ class WebApp:
                        f'<label style="margin:0">{tr("col.status")} <select name="status" style="width:auto">{status_options}</select></label>'
                        f'<button type="submit" style="margin-top:0" class="small">{tr("ui.filter")}</button>'
                        f'<a class="btn secondary small" href="/syncs">{tr("ui.reset")}</a></form>')
-        content = (f'<div class="card card-fit"><h1>{tr("nav.syncs")}</h1>{filter_html}'
+        content = (f'<div class="card"><h1>{tr("nav.syncs")}</h1>{filter_html}'
                    f'<p class="muted">{"Alle Synchronisationen aller Benutzer." if is_admin and filter_user_id is None else "Nur deine eigenen Synchronisationen."} Neueste zuerst.</p>'
                    f'<div class="table-wrap">{table}</div></div>')
         self.send_html(handler, 200, self.page(f'{tr("nav.syncs")}', content, user, notice=notice))
