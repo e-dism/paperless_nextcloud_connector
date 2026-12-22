@@ -435,6 +435,22 @@ CONFIG_SCHEMA = [
 LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL']
 
 
+def fmt_local(ts: str | None) -> str:
+    """Wandelt einen UTC-Zeitstempel aus der DB (SQLite ``datetime('now')``,
+    Format ``%Y-%m-%d %H:%M:%S``) in die lokale Serverzeit um.
+
+    Anzeigezwecke: In der Datenbank bleiben alle Zeitstempel UTC; nur die
+    Darstellung in der WebApp erfolgt in der Zeitzone des Serverstandorts.
+    """
+    if not ts:
+        return '-'
+    try:
+        dt = datetime.strptime(ts, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ts
+    return dt.astimezone().strftime('%Y-%m-%d %H:%M:%S')
+
+
 def _select_options(field: str) -> list[str]:
     """Optionen f\u00fcr Select-Felder des Konfigurationsformulars."""
     if field == 'on_update':
@@ -1226,7 +1242,7 @@ class WebApp:
             last_ok = self.db.latest_sync_run(c['id'], status='success')
             running = self.db.get_running_run(c['id'])
             last_any = self.db.latest_sync_run(c['id'])
-            last_ok_txt = (last_ok['finished_at'] or last_ok['started_at']) if last_ok else f'<span class="muted">{tr("dash.never")}</span>'
+            last_ok_txt = fmt_local(last_ok['finished_at'] or last_ok['started_at']) if last_ok else f'<span class="muted">{tr("dash.never")}</span>'
             auto = bool(c['auto_sync'])
             if running is not None:
                 next_txt = f'<span class="hint-warn">{tr("dash.running")}</span>'
@@ -1237,7 +1253,7 @@ class WebApp:
                     finished = datetime.strptime(last_any['finished_at'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
                     nxt = finished + timedelta(seconds=poll)
                     now = datetime.now(timezone.utc)
-                    next_txt = (f'{tr("dash.next_at", time=nxt.strftime("%H:%M:%S"), poll=poll)}'
+                    next_txt = (f'{tr("dash.next_at", time=nxt.astimezone().strftime("%H:%M:%S"), poll=poll)}'
                                 if nxt > now else f'{tr("dash.overdue", poll=poll)}')
                 except ValueError:
                     next_txt = '<span class="muted">-</span>'
@@ -1947,7 +1963,7 @@ class WebApp:
 <div class="modal-overlay open" id="modal-update-notice">
 <div class="modal">
 <h3>{esc(tr('update.notice.title'))}</h3>
-<p>{esc(tr(body_key, version=n.get('version', '?'), time=n.get('time', '')))}</p>
+<p>{esc(tr(body_key, version=n.get('version', '?'), time=fmt_local(n.get('time', ''))))}</p>
 <form method="post" action="/update-notice/dismiss">
 <input type="hidden" name="csrf" value="{esc(user.get('csrf', ''))}">
 <button type="submit">{esc(tr('ui.dismiss'))}</button>
@@ -2188,7 +2204,7 @@ class WebApp:
             rows.append(
                 '<tr>'
                 f'<td>{r["id"]}</td>'
-                f'<td>{esc(r["started_at"])}</td>'
+                f'<td>{esc(fmt_local(r["started_at"]))}</td>'
                 f'<td>{esc(r["connector_name"])}</td>'
                 + (f'<td>{esc(r["owner"])}</td>' if is_admin else '')
                 + f'<td><span class="{cls}">{esc(label)}</span></td>'
