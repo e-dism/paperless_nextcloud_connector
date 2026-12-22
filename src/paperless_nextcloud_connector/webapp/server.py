@@ -48,6 +48,7 @@ from ..config import (
 from ..nextcloud_client import NextcloudAuthError, NextcloudClient, NextcloudError
 from ..paperless_client import PaperlessAuthError, PaperlessClient, PaperlessError
 from ..sync import SyncManager
+from .. import __version__
 from .i18n import COOKIE_NAME, LOCALES, get_lang, normalize, set_lang, tr
 from .auth import (
     csrf_token,
@@ -828,6 +829,7 @@ class WebApp:
 {content}
 </main>
 {update_popup}
+<footer class="muted" style="text-align:center;padding:1rem;font-size:0.75rem">v{__version__}</footer>
 </body>
 </html>"""
 

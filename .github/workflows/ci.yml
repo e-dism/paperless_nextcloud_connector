@@ -26,6 +26,17 @@ jobs:
       - name: Syntax prüfen (compileall)
         run: uv run python -m compileall -q src
 
+      - name: Version konsistent (pyproject.toml == __version__)
+        run: |
+          uv run python -c "
+          import tomllib
+          from paperless_nextcloud_connector import __version__
+          with open('pyproject.toml','rb') as f:
+              v = tomllib.load(f)['project']['version']
+          assert v == __version__, f'pyproject {v} != __version__ {__version__}'
+          print('OK: Version', __version__)
+          "
+
       - name: Smoke-Test WebApp (Auth, Datenbank, Connectoren)
         run: |
           uv run python -c "
