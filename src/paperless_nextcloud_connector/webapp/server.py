@@ -89,7 +89,7 @@ header nav a { color: #cfd8e3; text-decoration: none; margin-right: 1rem; }
 header nav a:hover { color: #fff; }
 header .spacer { flex: 1; }
 header .user { color: #cfd8e3; font-size: 0.9rem; }
-main { max-width: 1000px; margin: 1.5rem auto; padding: 0 1rem; }
+main { width: 90%; margin: 1.5rem auto; padding: 0; }  /* 90% der Bildschirmbreite statt fester 1000px */
 .card { background: #fff; border-radius: 8px; padding: 1.25rem 1.5rem;
         margin-bottom: 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
 /* card-fit: Karte umschließt die Tabelle exakt (Überstand links == rechts durch gleiches padding) */
