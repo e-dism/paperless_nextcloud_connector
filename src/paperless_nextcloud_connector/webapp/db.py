@@ -452,6 +452,24 @@ class Database:
                  json.dumps(errors, ensure_ascii=False), run_id),
             )
 
+    def fail_stale_running_runs(self, reason: str = "abgebrochen (Service-Neustart)") -> int:
+        """Markiert alle noch auf ``running`` stehenden Sync-Läufe als ``failed``.
+
+        Wird beim Start der WebApp aufgerufen: Läufe, die durch einen Neustart
+        (z.B. nach einem Update) unterbrochen wurden, würden sonst ewig als
+        „laufend“ gelten und den Auto-Sync des Connectors blockieren.
+
+        Returns:
+            Anzahl der betroffenen Läufe.
+        """
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sync_runs SET finished_at = datetime('now'), status = 'failed', "
+                "failed = failed + 1, errors = ? WHERE status = 'running'",
+                (json.dumps([reason], ensure_ascii=False),),
+            )
+            return int(cur.rowcount)
+
     def get_running_run(self, connector_id: int) -> sqlite3.Row | None:
         """Lädt den aktuell laufenden Sync-Lauf eines Connectors (falls vorhanden)."""
         with self._lock:
