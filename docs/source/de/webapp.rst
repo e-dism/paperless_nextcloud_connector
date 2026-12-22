@@ -166,4 +166,4 @@ Sicherheit
 - Die SQLite-Datenbank (``connector.db``) enthält die Zugangsdaten und wird
   nicht in Git committed (siehe ``.gitignore``)
 
-Rechts oben im Tab „Konfiguration“ gibt es den Button **„Auf Updates prüfen“**: Er vergleicht den lokalen Stand per `git fetch` mit `origin/main` und meldet, ob eine neue Version vorliegt (oder bereits aktuell).
+Rechts oben im Tab „Konfiguration“ gibt es den Button **„Auf Updates prüfen“**: Er vergleicht den lokalen Stand per `git fetch` mit `origin/main` und meldet, ob eine neue Version vorliegt (oder bereits aktuell). Daneben gibt es den Button **„Update installieren“**: Er prüft zuerst, ob ein Update vorliegt, und führt dann `deploy/update` im Hintergrund aus (inkl. Service-Neustart, sofern `update.on_update: restart` gesetzt ist).

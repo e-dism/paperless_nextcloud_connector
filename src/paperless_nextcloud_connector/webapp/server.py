@@ -1018,6 +1018,7 @@ class WebApp:
             ('GET', r'^/logs$', self.route_logs, True),
             ('POST', r'^/update-notice/dismiss$', self.route_update_notice_dismiss, True),
             ('POST', r'^/config/check-update$', self.route_config_check_update, True),
+            ('POST', r'^/config/install-update$', self.route_config_install_update, True),
         ]
 
         for r_method, pattern, func, needs_auth in routes:
@@ -2024,24 +2025,36 @@ class WebApp:
             if local == remote:
                 logger.info("Auto-Update: bereits aktuell (%s).", local[:8])
                 return
-            restart = self.update_on_update == 'restart'
-            logger.info("Auto-Update: neue Version gefunden (%s -> %s), starte Update (Modus: %s)...",
-                        local[:8], remote[:8], self.update_on_update)
-            # Admins per Popup informieren (Notice \u00fcberlebt auch den Service-Restart)
-            self._save_update_notice(remote[:12], restarted=restart)
-            if not restart:
-                env['SKIP_RESTART'] = '1'  # nur aktualisieren, Services nicht neu starten
-            result = subprocess.run([str(app_dir / 'deploy' / 'update')],
-                                    capture_output=True, text=True, env=env, timeout=600)
-            if result.returncode == 0:
-                logger.info("Auto-Update erfolgreich abgeschlossen.")
-            else:
-                logger.error("Auto-Update fehlgeschlagen (Exit %s): %s",
-                             result.returncode, (result.stderr or result.stdout)[-500:])
+            self._deploy_update(app_dir, local, remote, reason='Auto-Update')
         except Exception as e:
             logger.error("Auto-Update abgebrochen: %s", e)
         finally:
             self._update_running = False
+
+    def _deploy_update(self, app_dir: Path, local: str, remote: str, reason: str = 'Update') -> bool:
+        """Führt deploy/update aus (inkl. Service-Restart je nach update.on_update).
+
+        Returns:
+            True bei Erfolg.
+        """
+        restart = self.update_on_update == 'restart'
+        logger.info("%s: neue Version gefunden (%s -> %s), starte Update (Modus: %s)...",
+                    reason, local[:8], remote[:8], self.update_on_update)
+        # Admins per Popup informieren (Notice überlebt auch den Service-Restart)
+        self._save_update_notice(remote[:12], restarted=restart)
+        env = dict(os.environ)
+        env['PATH'] = os.path.expanduser('~/.local/bin') + os.pathsep + env.get('PATH', '')
+        env['APP_DIR'] = str(app_dir)
+        if not restart:
+            env['SKIP_RESTART'] = '1'  # nur aktualisieren, Services nicht neu starten
+        result = subprocess.run([str(app_dir / 'deploy' / 'update')],
+                                capture_output=True, text=True, env=env, timeout=600)
+        if result.returncode == 0:
+            logger.info("%s erfolgreich abgeschlossen.", reason)
+            return True
+        logger.error("%s fehlgeschlagen (Exit %s): %s",
+                     reason, result.returncode, (result.stderr or result.stdout)[-500:])
+        return False
 
     def _run_due_syncs(self) -> None:
         """Startet für alle fälligen auto_sync-Connectoren einen Sync-Lauf (Trigger 'auto').
@@ -2330,6 +2343,43 @@ class WebApp:
         else:
             self.redirect(handler, '/config?notice=' + tr('upd.new_version', local=local[:12], remote=remote[:12]))
 
+    def route_config_install_update(self, handler, user, token, query, form) -> None:
+        """Manuelles Update installieren (nur Admins, CSRF): prüft zuerst, ob eine neue
+        Version vorliegt, und startet dann deploy/update im Hintergrund."""
+        if not self._require_admin(handler, user):
+            return
+        if not self.check_csrf(user, token, form):
+            self.send_html(handler, 403, self.page(f'{tr("ui.error")}', f'<div class="card"><p>{tr("err.csrf")}</p></div>', user))
+            return
+        if self._update_running:
+            self.redirect(handler, '/config?notice=' + tr('upd.installing'))
+            return
+        try:
+            local, remote = self._check_remote()
+        except FileNotFoundError:
+            self.redirect(handler, '/config?notice=' + tr('upd.no_repo'))
+            return
+        except Exception as e:
+            logger.warning("Manuelles Update: Check fehlgeschlagen: %s", e)
+            self.redirect(handler, '/config?error=' + tr('upd.error', msg=str(e)[:300]))
+            return
+        if local == remote:
+            self.redirect(handler, '/config?notice=' + tr('upd.up_to_date', commit=local[:12]))
+            return
+        app_dir = Path(os.environ.get('PNC_APP_DIR') or '/opt/paperless-nextcloud-connector')
+        if not (app_dir / '.git').is_dir():
+            app_dir = Path(__file__).resolve().parents[3]
+
+        def _install() -> None:
+            try:
+                self._deploy_update(app_dir, local, remote, reason='Manuelles Update')
+            finally:
+                self._update_running = False
+
+        self._update_running = True
+        threading.Thread(target=_install, daemon=True, name='manual-update').start()
+        self.redirect(handler, '/config?notice=' + tr('upd.installing', remote=remote[:12]))
+
     def route_config_get(self, handler, user, token, query, form) -> None:
         """Zeigt die systemweite config.yaml als strukturiertes Formular an (nur Admins)."""
         if not self._require_admin(handler, user):
@@ -2358,6 +2408,10 @@ class WebApp:
 <form method="post" action="/config/check-update" style="display:inline">
 <input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
 <button type="submit" class="secondary">{tr('upd.check_btn')}</button>
+</form>
+<form method="post" action="/config/install-update" style="display:inline;margin-left:0.5rem">
+<input type="hidden" name="csrf" value="{esc(csrf_token(self.secret, token))}">
+<button type="submit">{tr('upd.install_btn')}</button>
 </form>
 </div>
 <form method="post" action="/config">

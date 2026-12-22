@@ -274,6 +274,8 @@ STRINGS: dict[str, dict[str, str]] = {
     'upd.new_version': {'en': 'New version available on GitHub: {local} → {remote}. The auto-update will pick it up (or run deploy/update manually).', 'de': 'Neue Version auf GitHub verfügbar: {local} → {remote}. Das Auto-Update übernimmt sie (oder manuell deploy/update ausführen).'},
     'upd.no_repo': {'en': 'No git repository found — update check not possible (not running from a git checkout?).', 'de': 'Kein Git-Repository gefunden — Update-Prüfung nicht möglich (kein Git-Checkout?).'},
     'upd.error': {'en': 'Update check failed: {msg}', 'de': 'Update-Prüfung fehlgeschlagen: {msg}'},
+    'upd.install_btn': {'en': 'Install update', 'de': 'Update installieren'},
+    'upd.installing': {'en': 'Update {remote} is being installed — the services will restart. Please reload the page in a moment.', 'de': 'Update {remote} wird installiert — die Services werden neu gestartet. Bitte Seite gleich neu laden.'},
 }
 
 
