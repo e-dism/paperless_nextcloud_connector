@@ -579,6 +579,11 @@ class WebApp:
         # Brute-Force-Schutz: fehlgeschlagene Logins pro (IP, Benutzername)
         self._login_failures: dict[str, tuple[int, float]] = {}
         self._login_lock = threading.Lock()
+        # Abgebrochene Läufe (Service-Neustart/Update) als failed markieren,
+        # damit der Auto-Sync nicht ewig blockiert bleibt
+        stale = self.db.fail_stale_running_runs()
+        if stale:
+            logger.warning("Auto-Sync: %d durch Neustart abgebrochene(r) Lauf/Läufe als fehlgeschlagen markiert.", stale)
         self.reload_config_settings()
         # Hintergrund-Scheduler für automatische Syncs (auto_sync=1)
         self._scheduler_stop = threading.Event()
